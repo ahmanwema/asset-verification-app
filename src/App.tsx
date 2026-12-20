@@ -14,6 +14,7 @@ import SyncPage from './pages/SyncPage'
 import AssetPage from './pages/AssetPage'
 import FinanceRegisterPage from './pages/FinanceRegisterPage'
 import FinanceBulkPage from './pages/FinanceBulkPage'
+import CostTypesPage from './pages/CostTypesPage'
 import AssetFinancePage from './pages/AssetFinancePage'
 import { useSession } from './state/session'
 import { useT } from './i18n'
@@ -64,6 +65,7 @@ export default function App() {
         <Route path="/asset/:entryId/finance" element={<AssetFinancePage />} />
         <Route path="/finance" element={<FinanceRegisterPage />} />
         <Route path="/finance/bulk" element={<FinanceBulkPage />} />
+        <Route path="/finance/types" element={<CostTypesPage />} />
         <Route path="/setup" element={<SetupPage />} />
         <Route path="/sync" element={<SyncPage />} />
         <Route path="*" element={<Navigate to="/inspect" replace />} />

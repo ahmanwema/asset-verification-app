@@ -7,6 +7,7 @@ import { buildReportBundle } from './export-excel'
 import {
   applyFinanceTemplate,
   calculateDepreciation,
+  costGroups,
   financeGroupKey,
   priorFiscalYearEnd,
   residualAtEndOfLife,
@@ -366,5 +367,128 @@ describe('bulk costing by asset type', () => {
     expect(written).toBe(2)
     const stored = await db.entries.get(entry.id)
     expect(stored?.financialRecords?.every((r) => r.originalCost === 80_000)).toBe(true)
+  })
+})
+
+describe('costs by asset type', () => {
+  let fx: Fixture
+
+  beforeEach(async () => {
+    await resetDb()
+    fx = await seedFixture()
+  })
+
+  async function entryOf(assetType: typeof fx.chair, quantity: number, room = fx.room, brand = '') {
+    return saveEntry({
+      exerciseId: fx.exercise.id,
+      room,
+      floor: fx.floor,
+      assetType,
+      isUnlistedItem: false,
+      quantity,
+      serialNumbers: [],
+      model: '',
+      brand,
+      condition: 'G',
+      remarks: '',
+      inspectorId: fx.inspector.id,
+      notPresent: false,
+    })
+  }
+
+  const template = {
+    acquisitionDate: '2024-02-06',
+    availableForUseDate: '2024-02-06',
+    originalCost: 9_361,
+    residualValue: 0,
+    usefulLifeMonths: 120,
+    depreciationMethod: 'straight_line' as const,
+    annualDepreciationRate: 0,
+    openingAccumulatedDepreciation: 0,
+    openingBalanceDate: '',
+    supplier: 'KRT · MRKU7609348',
+    invoiceNumber: '100595',
+    fundingSource: '',
+    notes: '',
+  }
+
+  const nameOf = (types: Record<string, string>) => (entry: { assetTypeId?: string | null }) => types[entry.assetTypeId ?? ''] ?? '?'
+
+  it('lists costed and uncosted types together, with what is known of each', async () => {
+    const chairs = await entryOf(fx.chair, 3, fx.room, 'Furnico')
+    await entryOf(fx.chair, 2, fx.room2)
+    await entryOf(fx.table, 4)
+    await applyFinanceTemplate(fx.exercise.id, financeGroupKey(chairs), template, { onlyMissing: true }, fx.inspector.id)
+
+    const groups = await costGroups(fx.exercise.id, nameOf({ [fx.chair.id]: 'Chair', [fx.table.id]: 'Table' }))
+
+    expect(groups.map((g) => g.name)).toEqual(['Table', 'Chair'])
+    const [table, chair] = groups
+    expect(table).toMatchObject({ total: 4, missing: 4, costedTotal: 0, unitCosts: [] })
+    expect(chair).toMatchObject({
+      total: 5,
+      missing: 0,
+      costedTotal: 5 * 9_361,
+      unitCosts: [9_361],
+      suppliers: ['KRT · MRKU7609348'],
+      invoices: ['100595'],
+      acquisitionDates: ['2024-02-06'],
+      brands: ['Furnico'],
+    })
+    expect(chair.rooms).toEqual([
+      { name: 'P3', floor: '1st Floor', count: 3 },
+      { name: 'P4', floor: '1st Floor', count: 2 },
+    ])
+    expect(chair.sampleRecord?.originalCost).toBe(9_361)
+  })
+
+  it('shows a photo of an uncosted tag before one of a costed tag', async () => {
+    const costed = await entryOf(fx.chair, 1)
+    await db.entries.update(costed.id, { photoIds: ['ph-costed'] })
+    await applyFinanceTemplate(fx.exercise.id, financeGroupKey(costed), template, { onlyMissing: true }, fx.inspector.id)
+    const missing = await entryOf(fx.chair, 1)
+    await db.entries.update(missing.id, { photoIds: ['ph-missing'] })
+    await entryOf(fx.table, 1)
+
+    const groups = await costGroups(fx.exercise.id, nameOf({ [fx.chair.id]: 'Chair', [fx.table.id]: 'Table' }))
+    const chair = groups.find((g) => g.name === 'Chair')
+    const table = groups.find((g) => g.name === 'Table')
+
+    expect(chair?.photo).toEqual({ photoId: 'ph-missing', entryId: missing.id })
+    expect(chair?.photoCount).toBe(2)
+    expect(chair?.sampleEntryId).toBe(missing.id)
+    expect(table?.photo).toBeUndefined()
+  })
+
+  it('counts a record without the figures depreciation needs as still missing, and fills it', async () => {
+    const entry = await entryOf(fx.chair, 2)
+    await saveFinancialRecord(
+      entry,
+      { ...record, tagNumber: entry.tagNumbers[0], supplier: 'Remembered supplier', originalCost: 0, usefulLifeMonths: 0, acquisitionDate: '' },
+      fx.inspector.id,
+    )
+
+    let [chair] = await costGroups(fx.exercise.id, () => 'Chair')
+    expect(chair.missing).toBe(2)
+
+    // The bulk page's "missing only" leaves an existing record alone; the
+    // per-type form reaches the incomplete one too.
+    expect(await applyFinanceTemplate(fx.exercise.id, financeGroupKey(entry), template, { onlyMissing: true }, fx.inspector.id)).toBe(1)
+    expect(
+      await applyFinanceTemplate(fx.exercise.id, financeGroupKey(entry), template, { onlyMissing: true, includeIncomplete: true }, fx.inspector.id),
+    ).toBe(1)
+
+    ;[chair] = await costGroups(fx.exercise.id, () => 'Chair')
+    expect(chair.missing).toBe(0)
+    expect(chair.costedTotal).toBe(2 * 9_361)
+  })
+
+  it('leaves out deleted and absent items', async () => {
+    const gone = await entryOf(fx.chair, 2)
+    await db.entries.update(gone.id, { deleted: true })
+    const absent = await entryOf(fx.chair, 1)
+    await db.entries.update(absent.id, { notPresent: true })
+
+    expect(await costGroups(fx.exercise.id, () => 'Chair')).toEqual([])
   })
 })
