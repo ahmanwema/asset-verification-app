@@ -226,6 +226,8 @@ export interface FinanceTarget {
   entry: InspectionEntry
   tagNumber: string
   hasRecord: boolean
+  /** A record exists and carries every figure depreciation needs. */
+  complete: boolean
 }
 
 /** Everything that can carry a cost, grouped per asset type for bulk entry. */
@@ -235,10 +237,170 @@ export async function financeTargets(exerciseId: string): Promise<FinanceTarget[
   for (const entry of entries) {
     if (entry.deleted || entry.notPresent) continue
     for (const tagNumber of entry.tagNumbers) {
-      targets.push({ entry, tagNumber, hasRecord: Boolean(financialRecordFor(entry, tagNumber)) })
+      const record = financialRecordFor(entry, tagNumber)
+      targets.push({ entry, tagNumber, hasRecord: Boolean(record), complete: financialRecordComplete(record) })
     }
   }
   return targets
+}
+
+/** A photo that shows what an asset type looks like, and the entry it belongs to. */
+export interface GroupPhoto {
+  photoId: string
+  entryId: string
+}
+
+/** One asset type, how much of it is costed, and the photo that shows it. */
+export interface CostGroup {
+  key: string
+  name: string
+  total: number
+  /** Tags without a record complete enough to depreciate. */
+  missing: number
+  brands: string[]
+  /** Rooms holding the type's tags, most first. */
+  rooms: Array<{ name: string; floor: string; count: number }>
+  /** A tag to open the asset card from the list: the first still missing, else the first. */
+  sampleEntryId: string
+  sampleTag: string
+  /** Best photo to show for the type; undefined when nobody photographed it. */
+  photo?: GroupPhoto
+  photoCount: number
+  /** Sum of the original cost of the complete records. */
+  costedTotal: number
+  /** Distinct cost per item among complete records, lowest first. */
+  unitCosts: number[]
+  suppliers: string[]
+  invoices: string[]
+  acquisitionDates: string[]
+  /** A complete record of the type, to start an edit from. */
+  sampleRecord?: AssetFinancialRecord
+}
+
+/**
+ * Every asset type with how far its costing has got, and a photo of each.
+ *
+ * The person asked to find a price usually knows the item by sight, not by its
+ * register name, so each type carries the clearest picture the inspection
+ * took: one of the item itself before a shared make/model shot, and one from a
+ * tag still missing a cost before any other.
+ */
+export async function costGroups(
+  exerciseId: string,
+  nameFor: (entry: InspectionEntry) => string,
+): Promise<CostGroup[]> {
+  const [targets, rooms, floors] = await Promise.all([
+    financeTargets(exerciseId),
+    db.rooms.where('exerciseId').equals(exerciseId).toArray(),
+    db.floors.where('exerciseId').equals(exerciseId).toArray(),
+  ])
+  const roomById = new Map(rooms.map((room) => [room.id, room]))
+  const floorById = new Map(floors.map((floor) => [floor.id, floor]))
+
+  interface Working extends CostGroup {
+    roomCounts: Map<string, { name: string; floor: string; count: number }>
+    brandSet: Set<string>
+    photoIds: Set<string>
+    photoRank: number
+    costSet: Set<number>
+    supplierSet: Set<string>
+    invoiceSet: Set<string>
+    dateSet: Set<string>
+  }
+  const groups = new Map<string, Working>()
+  for (const target of targets) {
+    const key = financeGroupKey(target.entry)
+    let group = groups.get(key)
+    if (!group) {
+      group = {
+        key,
+        name: nameFor(target.entry),
+        total: 0,
+        missing: 0,
+        brands: [],
+        rooms: [],
+        sampleEntryId: '',
+        sampleTag: '',
+        photoCount: 0,
+        costedTotal: 0,
+        unitCosts: [],
+        suppliers: [],
+        invoices: [],
+        acquisitionDates: [],
+        roomCounts: new Map(),
+        brandSet: new Set(),
+        photoIds: new Set(),
+        photoRank: Number.POSITIVE_INFINITY,
+        costSet: new Set(),
+        supplierSet: new Set(),
+        invoiceSet: new Set(),
+        dateSet: new Set(),
+      }
+      groups.set(key, group)
+    }
+    group.total += 1
+    const { entry, tagNumber } = target
+    const detail = entry.itemDetails?.find((item) => item.tagNumber === tagNumber)
+    const ownPhotos = detail ? detail.photoIds : entry.photoIds
+    const sharedPhotos = detail?.representativePhotoIds ?? []
+    // Any photo on the entry shows what the type looks like, even one the
+    // asset card keeps to a single tag.
+    for (const id of [...entry.photoIds, ...ownPhotos, ...sharedPhotos]) group.photoIds.add(id)
+
+    // Lower rank wins: own photo of a missing tag, shared photo of a missing
+    // tag, then the same for tags already costed.
+    const candidates: Array<[string | undefined, number]> = [
+      [ownPhotos[0], target.complete ? 2 : 0],
+      [sharedPhotos[0], target.complete ? 3 : 1],
+      [entry.photoIds[0], target.complete ? 3 : 1],
+    ]
+    for (const [photoId, rank] of candidates) {
+      if (photoId && rank < group.photoRank) {
+        group.photo = { photoId, entryId: entry.id }
+        group.photoRank = rank
+      }
+    }
+
+    if (!group.sampleEntryId || (!target.complete && group.missing === 0)) {
+      group.sampleEntryId = entry.id
+      group.sampleTag = tagNumber
+    }
+    if (target.complete) {
+      const record = financialRecordFor(entry, tagNumber)
+      if (record) {
+        group.costedTotal += record.originalCost
+        group.costSet.add(record.originalCost)
+        if (record.supplier.trim()) group.supplierSet.add(record.supplier.trim())
+        if (record.invoiceNumber.trim()) group.invoiceSet.add(record.invoiceNumber.trim())
+        if (record.acquisitionDate) group.dateSet.add(record.acquisitionDate)
+        group.sampleRecord ??= record
+      }
+    } else {
+      group.missing += 1
+    }
+    const brand = (detail?.brand || entry.brand || '').trim()
+    if (brand) group.brandSet.add(brand)
+    const room = roomById.get(entry.roomId)
+    const floor = room ? floorById.get(room.floorId) : undefined
+    const roomKey = room?.id ?? entry.roomId
+    const counted = group.roomCounts.get(roomKey) ?? { name: room?.name ?? '', floor: floor?.name ?? '', count: 0 }
+    counted.count += 1
+    group.roomCounts.set(roomKey, counted)
+  }
+
+  const sorted = (set: Set<string>) => [...set].sort((a, b) => a.localeCompare(b))
+  return [...groups.values()]
+    .map(({ roomCounts, brandSet, photoIds, photoRank: _rank, costSet, supplierSet, invoiceSet, dateSet, ...group }) => ({
+      ...group,
+      brands: sorted(brandSet),
+      rooms: [...roomCounts.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)),
+      photoCount: photoIds.size,
+      unitCosts: [...costSet].sort((a, b) => a - b),
+      suppliers: sorted(supplierSet),
+      invoices: sorted(invoiceSet),
+      acquisitionDates: [...dateSet].sort(),
+    }))
+    .sort((a, b) => b.missing - a.missing || b.total - a.total || a.name.localeCompare(b.name))
 }
 
 /** The key a bulk run groups by: a listed type, or the name of an unlisted item. */
@@ -260,11 +422,15 @@ export async function applyFinanceTemplate(
   exerciseId: string,
   groupKey: string,
   template: FinanceTemplate,
-  options: { onlyMissing: boolean },
+  options: { onlyMissing: boolean; includeIncomplete?: boolean },
   actorId: string,
 ): Promise<number> {
+  // `includeIncomplete` also reaches tags whose record lacks a figure
+  // depreciation needs: to the register those are still missing a cost.
+  const wanted = (target: FinanceTarget) =>
+    !options.onlyMissing || !target.hasRecord || (options.includeIncomplete === true && !target.complete)
   const targets = (await financeTargets(exerciseId)).filter(
-    (target) => financeGroupKey(target.entry) === groupKey && (!options.onlyMissing || !target.hasRecord),
+    (target) => financeGroupKey(target.entry) === groupKey && wanted(target),
   )
   const byEntry = new Map<string, { entry: InspectionEntry; tags: string[] }>()
   for (const target of targets) {

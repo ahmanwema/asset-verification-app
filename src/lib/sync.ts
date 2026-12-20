@@ -843,14 +843,31 @@ export async function joinWithInvite(input: {
 export async function ensureEntryPhotos(entryId: string): Promise<number> {
   const entry = await db.entries.get(entryId)
   if (!entry || entry.photoIds.length === 0) return 0
+  return fetchMissingPhotos(entry.photoIds, entryId, entry.exerciseId)
+}
 
+/**
+ * Fetches one photo this device does not hold. The missing-costs list shows a
+ * single picture per asset type, so pulling every photo of each entry behind
+ * it would download far more than the screen shows.
+ *
+ * Resolves true when the photo is on the device afterwards.
+ */
+export async function ensurePhoto(photoId: string, entryId: string): Promise<boolean> {
+  if (await db.photos.get(photoId)) return true
+  const entry = await db.entries.get(entryId)
+  if (!entry) return false
+  return (await fetchMissingPhotos([photoId], entryId, entry.exerciseId)) > 0
+}
+
+async function fetchMissingPhotos(photoIds: string[], entryId: string, exerciseId: string): Promise<number> {
   // A correction can split one quantity card into two entries while keeping
   // the same physical photo IDs. Presence is therefore determined by photo ID,
   // not by the entryId written when the image was first captured.
   const held = new Set(
-    (await db.photos.bulkGet(entry.photoIds)).filter((photo) => photo !== undefined).map((photo) => photo.id),
+    (await db.photos.bulkGet(photoIds)).filter((photo) => photo !== undefined).map((photo) => photo.id),
   )
-  const missing = entry.photoIds.filter((id) => !held.has(id))
+  const missing = photoIds.filter((id) => !held.has(id))
   if (missing.length === 0) return 0
 
   if (typeof navigator !== 'undefined' && !navigator.onLine) return 0
@@ -870,7 +887,7 @@ export async function ensureEntryPhotos(entryId: string): Promise<number> {
       await db.photos.put({
         id,
         entryId,
-        exerciseId: entry.exerciseId,
+        exerciseId,
         data,
         contentType: res.headers.get('Content-Type') || 'image/jpeg',
         width: 0,

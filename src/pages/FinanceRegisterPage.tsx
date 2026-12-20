@@ -96,9 +96,14 @@ export default function FinanceRegisterPage() {
 
       {/* Costing thousands of identical items one tag at a time is the single
           slowest part of a valuation, so the bulk route sits above the list. */}
-      <Link to="/finance/bulk" className="block">
-        <Button variant="secondary" full>{t('finance.bulk')}</Button>
-      </Link>
+      <div className="grid gap-2 sm:grid-cols-2">
+        <Link to="/finance/types" className="block">
+          <Button full>{t('costTypes.open')}</Button>
+        </Link>
+        <Link to="/finance/bulk" className="block">
+          <Button variant="secondary" full>{t('finance.bulk')}</Button>
+        </Link>
+      </div>
 
       <Card className="grid gap-3 p-4 sm:grid-cols-2">
         <Field label={t('common.search')}>

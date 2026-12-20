@@ -1413,6 +1413,126 @@ describe('bulk costing', () => {
   })
 })
 
+describe('costs by asset type with photos', () => {
+  it('shows costed and uncosted types side by side and fills the missing cost in place', async () => {
+    const exercise = (await db.exercises.toArray())[0]
+    const room = (await db.rooms.toArray())[0]
+    const floor = await db.floors.get(room.floorId)
+    const [first, second] = (await db.assetTypes.toArray()).filter((type) => type.active)
+    const inspector = (await db.inspectors.toArray())[0]
+    if (!floor || !first || !second) throw new Error('seed data missing')
+
+    const base = {
+      exerciseId: exercise.id, room, floor, isUnlistedItem: false, serialNumbers: [], model: '', brand: '',
+      condition: 'G' as const, remarks: '', inspectorId: inspector.id, notPresent: false,
+    }
+    const costed = await saveEntry({ ...base, assetType: first, quantity: 2 })
+    await saveEntry({ ...base, assetType: second, quantity: 3 })
+    await db.entries.update(costed.id, {
+      financialRecords: costed.tagNumbers.map((tagNumber) => ({
+        tagNumber, acquisitionDate: '2023-03-18', availableForUseDate: '2023-03-18', originalCost: 143_161,
+        residualValue: 0, usefulLifeMonths: 120, depreciationMethod: 'straight_line' as const, annualDepreciationRate: 0,
+        openingAccumulatedDepreciation: 0, openingBalanceDate: '', supplier: 'BLIM 573', invoiceNumber: 'ZNLR-23-1119679',
+        fundingSource: '', notes: '', updatedAt: 1, updatedBy: inspector.id,
+      })),
+    })
+
+    await signIn()
+    fireEvent.click(await screen.findByText('Reports'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Enter costs & depreciation details' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Costs by asset type (with photos)' }))
+
+    // Both types are listed: the costed one with its figures, the other
+    // waiting for a cost. Neither was photographed.
+    expect(await screen.findByText('Costed · 2 tags')).toBeTruthy()
+    expect(screen.getByText('No cost · 3 tags')).toBeTruthy()
+    expect(screen.getByText(/BLIM 573/)).toBeTruthy()
+    expect(screen.getAllByText('No photo taken').length).toBeGreaterThanOrEqual(2)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Fill in the cost for 3 tags' }))
+    fireEvent.change(await screen.findByLabelText('Acquisition date'), { target: { value: '2024-02-06' } })
+    fireEvent.change(screen.getByLabelText('Cost per item (TZS)'), { target: { value: '9361' } })
+    fireEvent.change(screen.getByLabelText('Useful life (years)'), { target: { value: '10' } })
+    fireEvent.change(screen.getByLabelText('Supplier / container'), { target: { value: 'KRT · MRKU7609348' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save for 3 tags' }))
+
+    await waitFor(async () => {
+      const records = (await db.entries.where('exerciseId').equals(exercise.id).toArray())
+        .flatMap((entry) => entry.financialRecords ?? [])
+      expect(records).toHaveLength(5)
+      expect(records.filter((record) => record.originalCost === 9_361 && record.supplier === 'KRT · MRKU7609348')).toHaveLength(3)
+      // The type costed earlier keeps its own figures.
+      expect(records.filter((record) => record.originalCost === 143_161)).toHaveLength(2)
+    })
+    expect(await screen.findByText('Costed · 3 tags')).toBeTruthy()
+  })
+})
+
+describe('who may fill in costs by asset type', () => {
+  async function signInWithRole(role: 'inspector' | 'viewer') {
+    const exercise = (await db.exercises.toArray())[0]
+    const room = (await db.rooms.toArray())[0]
+    const floor = await db.floors.get(room.floorId)
+    const [first, second] = (await db.assetTypes.toArray()).filter((type) => type.active)
+    const admin = (await db.inspectors.toArray())[0]
+    if (!floor || !first || !second) throw new Error('seed data missing')
+    const base = {
+      exerciseId: exercise.id, room, floor, isUnlistedItem: false, serialNumbers: [], model: '', brand: '',
+      condition: 'G' as const, remarks: '', inspectorId: admin.id, notPresent: false,
+    }
+    const costed = await saveEntry({ ...base, assetType: first, quantity: 1 })
+    await db.entries.update(costed.id, {
+      financialRecords: [{
+        tagNumber: costed.tagNumbers[0], acquisitionDate: '2023-03-18', availableForUseDate: '2023-03-18', originalCost: 50_000,
+        residualValue: 0, usefulLifeMonths: 60, depreciationMethod: 'straight_line' as const, annualDepreciationRate: 0,
+        openingAccumulatedDepreciation: 0, openingBalanceDate: '', supplier: '', invoiceNumber: '', fundingSource: '', notes: '',
+        updatedAt: 1, updatedBy: admin.id,
+      }],
+    })
+    await saveEntry({ ...base, assetType: second, quantity: 2 })
+    await db.inspectors.add({
+      id: `insp_${role}`, name: role === 'inspector' ? 'Bursar' : 'School Governor', role,
+      email: `${role}@sufa.ac.tz`, active: true, passwordHash: await sha256(SEED_PASSWORD),
+      updatedAt: Date.now(), syncStatus: 'synced',
+    })
+
+    renderApp()
+    fireEvent.change(await screen.findByLabelText(/email/i), { target: { value: `${role}@sufa.ac.tz` } })
+    fireEvent.change(screen.getByLabelText(/password/i), { target: { value: SEED_PASSWORD } })
+    fireEvent.click(screen.getByRole('button', { name: /sign in/i }))
+    await screen.findByText('Reports')
+    window.history.pushState({}, '', '/finance/types')
+    window.dispatchEvent(new PopStateEvent('popstate'))
+    await screen.findByText('No cost · 2 tags')
+    return { exercise }
+  }
+
+  it('lets an inspector account fill a missing cost but not change a saved one', async () => {
+    const { exercise } = await signInWithRole('inspector')
+
+    expect(screen.queryByRole('button', { name: 'Change the cost' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Fill in the cost for 2 tags' }))
+    fireEvent.change(await screen.findByLabelText('Acquisition date'), { target: { value: '2024-01-10' } })
+    fireEvent.change(screen.getByLabelText('Cost per item (TZS)'), { target: { value: '120000' } })
+    fireEvent.change(screen.getByLabelText('Useful life (years)'), { target: { value: '5' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save for 2 tags' }))
+
+    await waitFor(async () => {
+      const records = (await db.entries.where('exerciseId').equals(exercise.id).toArray())
+        .flatMap((entry) => entry.financialRecords ?? [])
+      expect(records.filter((record) => record.originalCost === 120_000 && record.updatedBy === 'insp_inspector')).toHaveLength(2)
+    })
+  })
+
+  it('shows a read-only account every type without a way to enter a cost', async () => {
+    await signInWithRole('viewer')
+
+    expect(screen.getByText(/can view costs but not enter them/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /Fill in the cost/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Change the cost' })).toBeNull()
+  })
+})
+
 describe('printing labels room by room', () => {
   it('offers every room its own print shortcut and sends only that room to the printer', async () => {
     const exercise = (await db.exercises.toArray())[0]
