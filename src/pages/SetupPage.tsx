@@ -3,6 +3,7 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { db, uid } from '../db/db'
 import { sha256 } from '../lib/hash'
 import { deriveCode, deriveRoomCode } from '../lib/tags'
+import { LABEL_SIZES, labelSizeFor } from '../lib/label-size'
 import { compressImage, formatBytes, storageEstimate } from '../lib/photos'
 import {
   createInvite,
@@ -37,7 +38,7 @@ import {
   TextInput,
   Toast,
 } from '../components/ui'
-import type { AssetType, Block, Floor, Inspector, Role, Room } from '../types'
+import type { AssetType, Block, Floor, Inspector, LabelSize, Role, Room } from '../types'
 
 type Tab = 'org' | 'floors' | 'assets' | 'team' | 'data'
 
@@ -789,6 +790,17 @@ function AssetsTab({ canEdit, orgId, flash }: { canEdit: boolean; orgId?: string
                 className="py-2 text-sm"
               />
             </div>
+            <Select
+              value={labelSizeFor(at, at.name)}
+              disabled={!canEdit}
+              onChange={(e) => void patchAsset(at.id, { labelSize: e.target.value as LabelSize })}
+              aria-label={`${t('labels.size')}: ${at.name}`}
+              className="py-2 text-sm"
+            >
+              {LABEL_SIZES.map((size) => (
+                <option key={size} value={size}>{t('labels.size')}: {t(`labels.size.${size}`)}</option>
+              ))}
+            </Select>
             {canEdit && (
               <div className="flex items-center justify-between gap-2">
                 <label className="flex items-center gap-2 text-xs font-semibold text-slate-600">

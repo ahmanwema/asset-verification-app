@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../db/db'
+import { tagFromShort } from '../lib/label-size'
 import { photoBlob } from '../lib/photos'
 import { entryConditionCounts } from '../lib/queries'
 import { EDIT_FIELD_LABEL, itemDetailFor } from '../lib/entries'
@@ -15,7 +16,6 @@ import { CONDITION_STYLE, Card, EmptyState } from '../components/ui'
 export default function AssetPage() {
   const { entryId = '' } = useParams()
   const [search] = useSearchParams()
-  const requestedTag = search.get('tag') ?? ''
   const t = useT()
   const online = useOnline()
   const { exercise, selectExercise, isAdmin } = useSession()
@@ -35,6 +35,9 @@ export default function AssetPage() {
     const organization = entryExercise ? await db.organizations.get(entryExercise.orgId) : undefined
     return { entry, room, floor, assetType, entryExercise, organization, inspectors }
   }, [entryId])
+
+  // The smaller labels name the item by its number within the entry.
+  const requestedTag = search.get('tag') ?? tagFromShort(data?.entry.tagNumbers ?? [], search.get('item') ?? '') ?? ''
 
   // A phone opening a QR for the first time may not hold this entry yet. Pull
   // the authenticated organization's records once; the live query above will

@@ -2,11 +2,14 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../db/db'
-import { applyFinanceTemplate, costGroups, type CostGroup, type GroupPhoto } from '../lib/depreciation'
+import { applyFinanceTemplate, costGroups, financeGroupKey, type CostGroup, type GroupPhoto } from '../lib/depreciation'
+import { collectLabels, labelCellHtml, labelCss, labelOrgName, labelQr, type LabelData } from '../lib/labels'
+import { LABEL_SIZES } from '../lib/label-size'
 import { photoBlob } from '../lib/photos'
 import { ensurePhoto } from '../lib/sync'
 import { useSession } from '../state/session'
 import { useT } from '../i18n'
+import type { LabelSize } from '../types'
 import { Button, Card, EmptyState, Field, Select, StatTile, TextArea, TextInput, Toast } from '../components/ui'
 
 type PhotoFilter = 'all' | 'with' | 'without'
@@ -228,6 +231,7 @@ function CostTypeRow({
     }
     setOpen(!open)
   }
+  const [labelsOpen, setLabelsOpen] = useState(false)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
 
@@ -327,11 +331,16 @@ function CostTypeRow({
             {shownRooms.map((room) => `${room.name} (${room.count})`).join(' · ')}
             {group.rooms.length > shownRooms.length ? ` · ${t('costTypes.moreRooms', { n: group.rooms.length - shownRooms.length })}` : ''}
           </p>
-          {canEdit && (
-            <button type="button" className="pt-1 text-xs font-bold text-brand-700" onClick={toggle} aria-expanded={open}>
-              {open ? t('costTypes.hideForm') : editing ? t('costTypes.edit') : t('costTypes.fill', { n: group.missing })}
+          <div className="flex flex-wrap gap-x-4 gap-y-1 pt-1">
+            {canEdit && (
+              <button type="button" className="text-xs font-bold text-brand-700" onClick={toggle} aria-expanded={open}>
+                {open ? t('costTypes.hideForm') : editing ? t('costTypes.edit') : t('costTypes.fill', { n: group.missing })}
+              </button>
+            )}
+            <button type="button" className="text-xs font-bold text-brand-700" onClick={() => setLabelsOpen(!labelsOpen)} aria-expanded={labelsOpen}>
+              {labelsOpen ? t('costTypes.hideLabels') : t('costTypes.showLabels', { n: group.total })}
             </button>
-          )}
+          </div>
         </div>
       </div>
 
@@ -372,7 +381,87 @@ function CostTypeRow({
           </Button>
         </div>
       )}
+
+      {labelsOpen && <GroupLabels exerciseId={exerciseId} groupKey={group.key} canResize={canChange} />}
     </Card>
+  )
+}
+
+const LABELS_PER_STEP = 12
+
+/** The type's labels as they print, a dozen at a time: some types have hundreds. */
+function GroupLabels({ exerciseId, groupKey, canResize }: { exerciseId: string; groupKey: string; canResize: boolean }) {
+  const t = useT()
+  const [limit, setLimit] = useState(LABELS_PER_STEP)
+  const sheet = useLiveQuery(
+    () => collectLabels({
+      exerciseId,
+      scope: 'exercise',
+      include: (entry) => !entry.notPresent && financeGroupKey(entry) === groupKey,
+    }),
+    [exerciseId, groupKey],
+  )
+
+  if (!sheet) return <p className="border-t border-slate-100 p-3 text-sm text-slate-500">{t('common.loading')}</p>
+
+  const orgName = labelOrgName(sheet.organization)
+  const remaining = sheet.labels.length - limit
+  return (
+    <div className="space-y-3 border-t border-slate-100 bg-slate-50 p-3">
+      <style>{labelCss(orgName)}</style>
+      <p className="text-xs text-slate-500">{t('costTypes.labelsHint')}</p>
+      {/* An item outside the catalog has no type to keep a size on; it follows its name. */}
+      {canResize && !groupKey.startsWith('unlisted:') && sheet.labels.length > 0 && (
+        <Field label={t('labels.size')}>
+          <Select
+            value={sheet.labels[0].size}
+            onChange={(event) => void db.assetTypes.update(groupKey, {
+              labelSize: event.target.value as LabelSize,
+              updatedAt: Date.now(),
+              syncStatus: 'pending',
+            })}
+          >
+            {LABEL_SIZES.map((size) => (
+              <option key={size} value={size}>{t(`labels.size.${size}`)}</option>
+            ))}
+          </Select>
+        </Field>
+      )}
+      <div className="flex flex-wrap justify-center gap-3 sm:justify-start">
+        {sheet.labels.slice(0, limit).map((label) => (
+          <LabelPreview key={`${label.entryId}-${label.tag}`} label={label} orgName={orgName} verifiedOn={sheet.verifiedOn} />
+        ))}
+      </div>
+      {remaining > 0 && (
+        <Button full variant="secondary" onClick={() => setLimit(limit + LABELS_PER_STEP)}>
+          {t('costTypes.moreLabels', { n: Math.min(remaining, LABELS_PER_STEP) })}
+        </Button>
+      )}
+    </div>
+  )
+}
+
+/** One label drawn from the print sheet's own markup, carrying its real QR code. */
+function LabelPreview({ label, orgName, verifiedOn }: { label: LabelData; orgName: string; verifiedOn: string }) {
+  const [qr, setQr] = useState('')
+
+  useEffect(() => {
+    let cancelled = false
+    void labelQr(label, window.location.origin).then((url) => {
+      if (!cancelled) setQr(url)
+    })
+    return () => { cancelled = true }
+  }, [label])
+
+  return (
+    <Link
+      to={`/asset/${label.entryId}?tag=${encodeURIComponent(label.tag)}`}
+      aria-label={label.tag}
+      // Labels are too small to read on a screen at their true size; the cable
+      // one is already as wide as a phone.
+      style={{ zoom: label.size === 'cable' ? 1.15 : 1.4 }}
+      dangerouslySetInnerHTML={{ __html: qr ? labelCellHtml(label, orgName, verifiedOn, qr) : '<div class="av-label"></div>' }}
+    />
   )
 }
 

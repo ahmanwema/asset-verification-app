@@ -6,12 +6,12 @@ import {
   labelMatchesQuery,
   labelMatchesSearchTerms,
   labelSearchSuggestions,
-  printLabels,
   roomsInLabels,
   type LabelData,
   type LabelScope,
   type LabelSearchField,
   type LabelSearchTerm,
+  type LabelSheet,
 } from '../lib/labels'
 import { photoBlob } from '../lib/photos'
 import { reissueTagsWithAssetCode } from '../lib/tags'
@@ -38,6 +38,7 @@ import {
   TextInput,
   Toast,
 } from '../components/ui'
+import PrintSizeSheet from '../components/PrintSizeSheet'
 
 type PhotoFilter = 'all' | 'with' | 'without'
 
@@ -86,6 +87,7 @@ export default function LabelsPage() {
   const [searchFocused, setSearchFocused] = useState(false)
   const [condition, setCondition] = useState<Condition | ''>('')
   const [photoFilter, setPhotoFilter] = useState<PhotoFilter>('all')
+  const [toPrint, setToPrint] = useState<LabelSheet | null>(null)
   const [busy, setBusy] = useState(false)
   const [toast, setToast] = useState<string | null>(null)
   const [selected, setSelected] = useState<LabelData | null>(null)
@@ -195,18 +197,9 @@ export default function LabelsPage() {
 
   if (!exercise) return <EmptyState title={t('common.empty')} />
 
-  async function doPrint(labels: LabelData[] = filteredLabels) {
-    if (!sheet || labels.length === 0) return
-    setBusy(true)
-    try {
-      const ok = await printLabels({ ...sheet, labels })
-      if (!ok) {
-        setToast(t('labels.allowPopups'))
-        setTimeout(() => setToast(null), 2600)
-      }
-    } finally {
-      setBusy(false)
-    }
+  /** Every print button leads to the size choice, which does the printing. */
+  function doPrint(labels: LabelData[] = filteredLabels) {
+    if (sheet && labels.length > 0) setToPrint({ ...sheet, labels })
   }
 
   /**
@@ -215,7 +208,7 @@ export default function LabelsPage() {
    * driven off the full filtered set, not off what is rendered.
    */
   function printRoom(id: string) {
-    void doPrint(filteredLabels.filter((label) => label.roomId === id))
+    doPrint(filteredLabels.filter((label) => label.roomId === id))
   }
 
   async function openTagNameEditor(id: string, name: string) {
@@ -534,13 +527,13 @@ export default function LabelsPage() {
           )}
         </div>
 
-        <Button full onClick={() => void doPrint()} disabled={busy || filteredLabels.length === 0}>
+        <Button full onClick={() => doPrint()} disabled={busy || filteredLabels.length === 0}>
           {t('labels.print')} — {t('labels.count', { n: filteredLabels.length })}
         </Button>
       </Card>
 
       {printableRooms.length > 1 && (
-        <Card className="space-y-2">
+        <Card className="space-y-2 p-4">
           <button
             type="button"
             onClick={() => setRoomListOpen((open) => !open)}
@@ -725,6 +718,14 @@ export default function LabelsPage() {
         />
       )}
 
+      <PrintSizeSheet
+        sheet={toPrint}
+        onClose={() => setToPrint(null)}
+        onBlocked={() => {
+          setToast(t('labels.allowPopups'))
+          setTimeout(() => setToast(null), 2600)
+        }}
+      />
       <LabelPhotoSheet label={selected} onClose={() => setSelected(null)} />
       <Sheet
         open={Boolean(retagRoom)}

@@ -6,7 +6,8 @@ import { assetName, useI18n, useT } from '../i18n'
 import { useSession } from '../state/session'
 import { entryConditionCounts } from '../lib/queries'
 import { MoveEntriesError, markNotPresent, moveEntriesToRoom, reopenRoom, signoffRoom } from '../lib/entries'
-import { printLabels, collectLabels } from '../lib/labels'
+import { collectLabels, type LabelSheet } from '../lib/labels'
+import PrintSizeSheet from '../components/PrintSizeSheet'
 import {
   Button,
   CONDITION_STYLE,
@@ -32,6 +33,7 @@ export default function RoomPage() {
   const [signSheet, setSignSheet] = useState(false)
   const [signNotes, setSignNotes] = useState('')
   const [busy, setBusy] = useState(false)
+  const [toPrint, setToPrint] = useState<LabelSheet | null>(null)
   const [assetSearch, setAssetSearch] = useState('')
   const [moveSheet, setMoveSheet] = useState(false)
   const [moveEntryIds, setMoveEntryIds] = useState<Set<string>>(new Set())
@@ -234,8 +236,7 @@ export default function RoomPage() {
       flash(t('labels.nothing'))
       return
     }
-    const ok = await printLabels(sheet)
-    if (!ok) flash(t('labels.nothing'))
+    setToPrint(sheet)
   }
 
   return (
@@ -716,6 +717,8 @@ export default function RoomPage() {
           </div>
         </div>
       </Sheet>
+
+      <PrintSizeSheet sheet={toPrint} onClose={() => setToPrint(null)} onBlocked={() => flash(t('labels.allowPopups'))} />
 
       <Toast message={toast} />
     </div>

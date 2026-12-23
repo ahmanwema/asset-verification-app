@@ -504,11 +504,11 @@ describe('label data', () => {
     await populate()
     const sheet = await collectLabels({ exerciseId: fx.exercise.id, scope: 'exercise' })
     const html = await renderLabelsHtml(
-      { ...sheet, organization: 'Sufa Schools Company Limited', labels: sheet.labels.slice(0, 1) },
+      { ...sheet, organization: 'Sufa Schools Company Limited', labels: [{ ...sheet.labels[0], size: 'large' }] },
       'https://assets.example.org',
     )
 
-    expect(html).toContain('<div class="org">Sufa Schools Company Ltd</div>')
+    expect(html).toContain('<div class="av-label-org">Sufa Schools Company Ltd</div>')
     expect(html).toContain('white-space: nowrap')
     expect(html).toContain('font-size: 7pt')
   })

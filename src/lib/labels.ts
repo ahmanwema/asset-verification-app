@@ -1,7 +1,8 @@
 import { db } from '../db/db'
 import { itemDetailFor } from './entries'
 import { assetCodeFor, formatTag, parseTag } from './tags'
-import type { Condition } from '../types'
+import { LABEL_SIZES, labelSizeFor, shortLabelPath } from './label-size'
+import type { Condition, InspectionEntry, LabelSize } from '../types'
 
 export type LabelScope = 'room' | 'floor' | 'exercise'
 
@@ -22,6 +23,9 @@ export interface LabelData {
   /** False when the label still contains codes from a room it was moved out of. */
   tagMatchesLocation: boolean
   condition: Condition
+  size: LabelSize
+  /** Short address for the QR of the smaller sizes; null when the id has none. */
+  shortPath: string | null
 }
 
 export interface LabelSheet {
@@ -129,6 +133,8 @@ export async function collectLabels(opts: {
   scope: LabelScope
   roomId?: string
   floorId?: string
+  /** Narrows the scope further, for example to the tags of one asset type. */
+  include?: (entry: InspectionEntry) => boolean
 }): Promise<LabelSheet> {
   const [exercise, blocks, floors, rooms, assetTypes, entriesRaw, orgs] = await Promise.all([
     db.exercises.get(opts.exerciseId),
@@ -156,6 +162,7 @@ export async function collectLabels(opts: {
 
   const inScope = entriesRaw.filter((e) => {
     if (e.deleted || e.tagNumbers.length === 0) return false
+    if (opts.include && !opts.include(e)) return false
     if (opts.scope === 'room') return e.roomId === opts.roomId
     if (opts.scope === 'floor') return roomById.get(e.roomId)?.floorId === opts.floorId
     return true
@@ -204,6 +211,8 @@ export async function collectLabels(opts: {
         roomId: e.roomId,
         tagMatchesLocation,
         condition: e.condition,
+        size: labelSizeFor(typeById.get(e.assetTypeId ?? ''), description),
+        shortPath: shortLabelPath(e, tag),
         blockOrder: block?.sortOrder ?? Number.MAX_SAFE_INTEGER,
         floorOrder: floor?.sortOrder ?? Number.MAX_SAFE_INTEGER,
         roomOrder: room?.sortOrder ?? Number.MAX_SAFE_INTEGER,
@@ -239,6 +248,19 @@ export async function qrDataUrl(text: string, size = 160): Promise<string> {
     errorCorrectionLevel: 'M',
     color: { dark: '#000000', light: '#ffffff' },
   })
+}
+
+/**
+ * The QR of one label. The large label keeps the address it has always carried;
+ * the smaller ones use the short address, drawn as vectors so that modules a
+ * third of a millimetre wide stay sharp in print.
+ */
+export async function labelQr(label: LabelData, origin: string): Promise<string> {
+  if (label.size === 'large') return qrDataUrl(labelTargetUrl(label, origin), 180)
+  const QRCode = await loadQrCode()
+  const text = label.shortPath ? origin.toUpperCase() + label.shortPath : labelTargetUrl(label, origin)
+  const svg = await QRCode.toString(text, { type: 'svg', margin: 0, errorCorrectionLevel: 'L' })
+  return `data:image/svg+xml,${encodeURIComponent(svg)}`
 }
 
 export interface LabelRoomSummary {
@@ -286,6 +308,28 @@ export function orgFontSize(organization: string, widthMm = 47): number {
   return Math.max(3.6, Math.min(7, Math.floor(fits * 10) / 10))
 }
 
+/** The school's name without its company form, for labels with no room for it. */
+export function labelShortOrgName(organization: string): string {
+  return organization.replace(/\b(Company|Co|Limited|Ltd)\b\.?/gi, '').replace(/\s+/g, ' ').trim() || organization
+}
+
+/** Breaks a tag at its hyphens into lines short enough for a small label. */
+export function tagLines(tag: string, maxChars = 11): string[] {
+  const lines = ['']
+  for (const part of tag.split(/(?<=-)/)) {
+    if (lines[lines.length - 1] && (lines[lines.length - 1] + part).length > maxChars) lines.push(part)
+    else lines[lines.length - 1] += part
+  }
+  return lines
+}
+
+/** Largest type, in points, that keeps the lines inside a box on a small label. */
+function fitTagSize(lines: string[], widthMm: number, heightMm: number, maxPt: number): number {
+  const longest = Math.max(...lines.map((line) => line.length))
+  const fits = Math.min((widthMm * 2.8346) / (longest * 0.66), (heightMm * 2.8346) / (lines.length * 1.15), maxPt)
+  return Math.floor(fits * 10) / 10
+}
+
 /** Authenticated app page opened when a printed label is scanned. */
 export function labelTargetUrl(label: Pick<LabelData, 'entryId' | 'tag'>, origin: string): string {
   const url = new URL(`/asset/${encodeURIComponent(label.entryId)}`, origin)
@@ -300,29 +344,103 @@ function escapeHtml(s: string): string {
 }
 
 /**
- * Builds a self-contained print document: 50x30mm labels, 4 per row on A4,
+ * The styles of one 50x30mm label. The print sheet and the on-screen preview
+ * share them, so what is shown in the app is what comes out of the printer.
+ */
+export function labelCss(orgName: string): string {
+  return `
+  .av-label {
+    width: 50mm; height: 30mm; border: 0.3mm solid #000; border-radius: 1mm;
+    padding: 1.5mm; display: flex; flex-direction: column; background: #fff; color: #000;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; text-align: left;
+    page-break-inside: avoid; break-inside: avoid; overflow: hidden;
+  }
+  .av-label-row { display: flex; gap: 1.5mm; align-items: center; min-height: 0; flex: 1; }
+  .av-label-qr { width: 20mm; height: 20mm; flex: 0 0 20mm; }
+  .av-label-body { min-width: 0; line-height: 1.1; }
+  /*
+   * The owner's full name heads the label across its whole width, on one line.
+   * Its size is computed per sheet so even a long name never wraps or clips.
+   */
+  .av-label-org {
+    font-size: ${orgFontSize(orgName)}pt; font-weight: 700; text-transform: uppercase; letter-spacing: 0.1pt;
+    line-height: 1.2; text-align: center; white-space: nowrap; overflow: hidden;
+    padding-bottom: 0.5mm; margin-bottom: 0.8mm; border-bottom: 0.2mm solid #000;
+  }
+  .av-label-tag { font-size: 10pt; font-weight: 700; font-family: ui-monospace, "Courier New", monospace; margin: 0.4mm 0; }
+  .av-label-desc { font-size: 6.5pt; font-weight: 600; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .av-label-meta { font-size: 6pt; font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .av-label-loc { font-size: 6pt; }
+  .av-label-date { font-size: 5.5pt; color: #333; margin-top: 0.3mm; }
+
+  .av-label.small, .av-label.mini, .av-label.cable { flex-direction: row; align-items: center; line-height: 1.15; }
+  .av-label.small { width: 40mm; height: 15mm; padding: 1mm; gap: 1.6mm; }
+  .av-label.small .av-label-qr { width: 12.5mm; height: 12.5mm; flex: 0 0 12.5mm; }
+  .av-label.mini, .av-label-flag { width: 28mm; height: 12mm; padding: 0.8mm; gap: 1.4mm; }
+  .av-label.mini .av-label-qr, .av-label-flag .av-label-qr { width: 10mm; height: 10mm; flex: 0 0 10mm; }
+  /* Wraps round the cable at the blank middle; the two ends stick back to back. */
+  .av-label.cable { width: 72mm; height: 12mm; padding: 0; justify-content: space-between; }
+  .av-label-flag { display: flex; align-items: center; }
+  .av-label-flag:first-child { border-right: 0.2mm dashed #888; }
+  .av-label-flag:last-child { border-left: 0.2mm dashed #888; }
+  .av-label-code { min-width: 0; }
+  .av-label-code .av-label-tag { font-family: Arial, Helvetica, sans-serif; line-height: 1.15; margin: 0; white-space: nowrap; }
+  .av-label-code .av-label-line { font-size: 5.5pt; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }`
+}
+
+/** Small labels keep only what a person needs without a phone; the QR opens the rest. */
+function smallLabelHtml(label: LabelData, orgName: string, qr: string): string {
+  const lines = tagLines(label.tag)
+  const code = (widthMm: number, heightMm: number, maxPt: number) =>
+    `<div class="av-label-tag" style="font-size: ${fitTagSize(lines, widthMm, heightMm, maxPt)}pt">${lines.map(escapeHtml).join('<br>')}</div>`
+  const img = `<img class="av-label-qr" src="${qr}" alt="${escapeHtml(label.tag)}" />`
+  if (label.size === 'small') {
+    return `
+      <div class="av-label small">${img}
+        <div class="av-label-code">
+          <div class="av-label-line">${escapeHtml(labelShortOrgName(orgName).toUpperCase())}</div>
+          ${code(23, 7.5, 8.5)}
+          <div class="av-label-line">${escapeHtml(label.description)}</div>
+        </div>
+      </div>`
+  }
+  const body = `${img}<div class="av-label-code">${code(14, 10, 6.6)}</div>`
+  if (label.size === 'mini') return `
+      <div class="av-label mini">${body}</div>`
+  // Folded round the cable, so the code reads from either side.
+  return `
+      <div class="av-label cable"><div class="av-label-flag">${body}</div><div class="av-label-flag">${body}</div></div>`
+}
+
+/** The markup of one label, already escaped. `orgName` is as it should print. */
+export function labelCellHtml(label: LabelData, orgName: string, verifiedOn: string, qr: string): string {
+  if (label.size !== 'large') return smallLabelHtml(label, orgName, qr)
+  return `
+      <div class="av-label">
+        <div class="av-label-org">${escapeHtml(orgName)}</div>
+        <div class="av-label-row">
+          <img class="av-label-qr" src="${qr}" alt="${escapeHtml(label.tag)}" />
+          <div class="av-label-body">
+            <div class="av-label-tag">${escapeHtml(label.tag)}</div>
+            <div class="av-label-desc">${escapeHtml(label.description)}</div>
+            ${label.brand ? `<div class="av-label-meta">Brand: ${escapeHtml(label.brand)}</div>` : ''}
+            <div class="av-label-loc">${escapeHtml([label.block, label.floor, label.room].filter(Boolean).join(' · '))}</div>
+            <div class="av-label-date">Verified ${escapeHtml(verifiedOn)}</div>
+          </div>
+        </div>
+      </div>`
+}
+
+/**
+ * Builds a self-contained print document: each room's labels, grouped by size,
  * with the QR codes inlined as data URLs so printing works with no network.
  */
 export async function renderLabelsHtml(sheet: LabelSheet, origin = 'http://localhost'): Promise<string> {
   const qrs = await Promise.all(
-    sheet.labels.map((label) => qrDataUrl(labelTargetUrl(label, origin), 180)),
+    sheet.labels.map((label) => labelQr(label, origin)),
   )
   const orgName = labelOrgName(sheet.organization)
-  const orgSize = orgFontSize(orgName)
-  const cellFor = (l: LabelData, i: number) => `
-      <div class="label">
-        <div class="org">${escapeHtml(orgName)}</div>
-        <div class="row">
-          <img class="qr" src="${qrs[i]}" alt="${escapeHtml(l.tag)}" />
-          <div class="body">
-            <div class="tag">${escapeHtml(l.tag)}</div>
-            <div class="desc">${escapeHtml(l.description)}</div>
-            ${l.brand ? `<div class="meta">Brand: ${escapeHtml(l.brand)}</div>` : ''}
-            <div class="loc">${escapeHtml([l.block, l.floor, l.room].filter(Boolean).join(' · '))}</div>
-            <div class="date">Verified ${escapeHtml(sheet.verifiedOn)}</div>
-          </div>
-        </div>
-      </div>`
+  const cellFor = (l: LabelData, i: number) => labelCellHtml(l, orgName, sheet.verifiedOn, qrs[i])
 
   const roomGroups = new Map<string, Array<{ label: LabelData; index: number }>>()
   sheet.labels.forEach((label, index) => {
@@ -337,7 +455,12 @@ export async function renderLabelsHtml(sheet: LabelSheet, origin = 'http://local
       const location = group[0].label
       const context = [location.block, location.floor].filter(Boolean).map(escapeHtml).join(' &middot; ')
       const roomName = location.room || 'Room not recorded'
-      const cells = group.map(({ label, index }) => cellFor(label, index)).join('')
+      // One size per block, so a sheet can be cut in straight lines.
+      const grids = LABEL_SIZES
+        .map((size) => group.filter(({ label }) => label.size === size))
+        .filter((labels) => labels.length > 0)
+        .map((labels) => `<div class="label-grid">${labels.map(({ label, index }) => cellFor(label, index)).join('')}</div>`)
+        .join('')
       return `
       <section class="room-section">
         <header class="room-heading">
@@ -354,7 +477,7 @@ export async function renderLabelsHtml(sheet: LabelSheet, origin = 'http://local
             </div>
           </div>
         </header>
-        <div class="label-grid">${cells}</div>
+        ${grids}
       </section>`
     })
     .join('')
@@ -390,28 +513,8 @@ export async function renderLabelsHtml(sheet: LabelSheet, origin = 'http://local
   .field span { font-weight: 700; white-space: nowrap; }
   .line { flex: 1; border-bottom: 0.35mm solid #475569; height: 3.8mm; }
   .label-grid { display: flex; flex-wrap: wrap; gap: 2mm; }
-  .label {
-    width: 50mm; height: 30mm; border: 0.3mm solid #000; border-radius: 1mm;
-    padding: 1.5mm; display: flex; flex-direction: column;
-    page-break-inside: avoid; break-inside: avoid; overflow: hidden;
-  }
-  .row { display: flex; gap: 1.5mm; align-items: center; min-height: 0; flex: 1; }
-  .qr { width: 20mm; height: 20mm; flex: 0 0 20mm; }
-  .body { min-width: 0; line-height: 1.1; }
-  /*
-   * The owner's full name heads the label across its whole width, on one line.
-   * Its size is computed per sheet so even a long name never wraps or clips.
-   */
-  .org {
-    font-size: ${orgSize}pt; font-weight: 700; text-transform: uppercase; letter-spacing: 0.1pt;
-    line-height: 1.2; text-align: center; white-space: nowrap; overflow: hidden;
-    padding-bottom: 0.5mm; margin-bottom: 0.8mm; border-bottom: 0.2mm solid #000;
-  }
-  .tag { font-size: 10pt; font-weight: 700; font-family: ui-monospace, "Courier New", monospace; margin: 0.4mm 0; }
-  .desc { font-size: 6.5pt; font-weight: 600; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-  .meta { font-size: 6pt; font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  .loc { font-size: 6pt; }
-  .date { font-size: 5.5pt; color: #333; margin-top: 0.3mm; }
+  .label-grid + .label-grid { margin-top: 4mm; }
+${labelCss(orgName)}
   .empty { padding: 20mm; text-align: center; font-size: 12pt; }
   @media screen {
     body { background: #f1f5f9; padding: 6mm; }

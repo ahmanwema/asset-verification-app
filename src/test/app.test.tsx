@@ -1,3 +1,4 @@
+import { shortLabelPath } from '../lib/label-size'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { BrowserRouter } from 'react-router-dom'
@@ -1468,6 +1469,30 @@ describe('costs by asset type with photos', () => {
   })
 })
 
+describe('choosing the label size of an asset type', () => {
+  it('keeps the size an administrator picks beside the label and queues it for sync', async () => {
+    const exercise = (await db.exercises.toArray())[0]
+    const room = (await db.rooms.toArray())[0]
+    const floor = await db.floors.get(room.floorId)
+    const type = (await db.assetTypes.toArray()).find((item) => item.active)
+    const inspector = (await db.inspectors.toArray())[0]
+    if (!floor || !type) throw new Error('seed data missing')
+    await saveEntry({
+      exerciseId: exercise.id, room, floor, assetType: type, isUnlistedItem: false, quantity: 1, serialNumbers: [],
+      model: '', brand: '', condition: 'G', remarks: '', inspectorId: inspector.id, notPresent: false,
+    })
+    await signIn()
+    await screen.findByText('Reports')
+    window.history.pushState({}, '', '/finance/types')
+    window.dispatchEvent(new PopStateEvent('popstate'))
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Show labels (1)' }))
+    fireEvent.change(await screen.findByLabelText('Label size'), { target: { value: 'cable' } })
+    await waitFor(() => expect(document.querySelectorAll('.av-label.cable')).toHaveLength(1))
+    expect(await db.assetTypes.get(type.id)).toMatchObject({ labelSize: 'cable', syncStatus: 'pending' })
+  })
+})
+
 describe('who may fill in costs by asset type', () => {
   async function signInWithRole(role: 'inspector' | 'viewer') {
     const exercise = (await db.exercises.toArray())[0]
@@ -1531,6 +1556,33 @@ describe('who may fill in costs by asset type', () => {
     expect(screen.queryByRole('button', { name: /Fill in the cost/ })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Change the cost' })).toBeNull()
   })
+
+  it('shows the labels of one asset type as they print, to any account', async () => {
+    await signInWithRole('viewer')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show labels (2)' }))
+    // Only that type's two tags appear, not the other type's.
+    await waitFor(() => {
+      expect(document.querySelectorAll('.av-label-tag')).toHaveLength(2)
+    })
+    const [entry] = (await db.entries.toArray()).filter((item) => item.tagNumbers.length === 2)
+    expect([...document.querySelectorAll('.av-label-tag')].map((node) => node.textContent).sort()).toEqual([...entry.tagNumbers].sort())
+
+    fireEvent.click(screen.getByRole('button', { name: 'Hide labels' }))
+    expect(document.querySelectorAll('.av-label')).toHaveLength(0)
+  })
+
+  it('opens the right item from the short address on a small label, in capitals', async () => {
+    await signInWithRole('viewer')
+    const [entry] = (await db.entries.toArray()).filter((item) => item.tagNumbers.length === 2)
+    const path = shortLabelPath(entry, entry.tagNumbers[1])
+    expect(path).toMatch(/^\/E\/[A-Z0-9]+\/2$/)
+
+    window.history.pushState({}, '', path)
+    window.dispatchEvent(new PopStateEvent('popstate'))
+    expect((await screen.findAllByText(entry.tagNumbers[1])).length).toBeGreaterThan(0)
+    expect(window.location.pathname).toBe(`/asset/${entry.id}`)
+  })
 })
 
 describe('printing labels room by room', () => {
@@ -1573,7 +1625,10 @@ describe('printing labels room by room', () => {
     expect(printRoomA).toHaveLength(2)
     expect(screen.getAllByRole('button', { name: `Print the 3 labels of ${roomB.name}` })).toHaveLength(2)
 
+    // Printing asks for the size first; nothing opens until one is tapped.
     fireEvent.click(printRoomA[0])
+    expect(openSpy).not.toHaveBeenCalled()
+    fireEvent.click(await screen.findByRole('button', { name: /Automatic, by asset type/ }))
     await waitFor(() => expect(openSpy).toHaveBeenCalled())
     await waitFor(() => expect(printed).toContain('<h1>'))
 
@@ -1583,6 +1638,21 @@ describe('printing labels room by room', () => {
     for (const tag of await tagsOf(roomA.id)) expect(printed).toContain(tag)
     for (const tag of await tagsOf(roomB.id)) expect(printed).not.toContain(tag)
     expect(printed.match(/class="room-heading"/g)).toHaveLength(1)
+
+    // The size tapped applies to every label of the room.
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    fireEvent.click(printRoomA[0])
+    fireEvent.click(await screen.findByRole('button', { name: 'Mini, 28 × 12 mm' }))
+    await waitFor(() => expect(printed.match(/class="av-label mini"/g)).toHaveLength(2))
+    expect(printed).not.toContain('class="av-label">')
+
+    // The room's own page offers the same choice.
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    window.history.pushState({}, '', `/room/${roomB.id}`)
+    window.dispatchEvent(new PopStateEvent('popstate'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Print labels — This room' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Cable, 72 × 12 mm' }))
+    await waitFor(() => expect(printed.match(/class="av-label cable"/g)).toHaveLength(3))
 
     openSpy.mockRestore()
   }, 15_000)
