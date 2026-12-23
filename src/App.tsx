@@ -16,6 +16,7 @@ import FinanceRegisterPage from './pages/FinanceRegisterPage'
 import FinanceBulkPage from './pages/FinanceBulkPage'
 import CostTypesPage from './pages/CostTypesPage'
 import AssetFinancePage from './pages/AssetFinancePage'
+import { entryIdFromShort } from './lib/label-size'
 import { useSession } from './state/session'
 import { useT } from './i18n'
 
@@ -35,6 +36,12 @@ function KeyedEntryPage() {
   const { roomId = '', assetTypeId = '' } = useParams()
   const [search] = useSearchParams()
   return <EntryPage key={`${roomId}|${assetTypeId}|${search.get('entry') ?? ''}`} />
+}
+
+/** Short address printed on the smaller labels; see `shortLabelPath`. */
+function ShortLabelRedirect() {
+  const { shortId = '', item = '' } = useParams()
+  return <Navigate to={`/asset/${entryIdFromShort(shortId)}?item=${encodeURIComponent(item)}`} replace />
 }
 
 export default function App() {
@@ -61,6 +68,7 @@ export default function App() {
         <Route path="/reports" element={<ReportsPage />} />
         <Route path="/reports/:kind" element={<ReportViewPage />} />
         <Route path="/labels" element={<LabelsPage />} />
+        <Route path="/e/:shortId/:item" element={<ShortLabelRedirect />} />
         <Route path="/asset/:entryId" element={<AssetPage />} />
         <Route path="/asset/:entryId/finance" element={<AssetFinancePage />} />
         <Route path="/finance" element={<FinanceRegisterPage />} />

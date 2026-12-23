@@ -81,6 +81,9 @@ export interface Room {
   syncStatus: SyncStatus
 }
 
+/** Printed label formats, from the full 50x30mm label down to a flag for a cable. */
+export type LabelSize = 'large' | 'small' | 'mini' | 'cable'
+
 export interface AssetType {
   id: string
   orgId: string
@@ -88,6 +91,8 @@ export interface AssetType {
   nameSw?: string
   code: string // e.g. SC
   category: string
+  /** Label format chosen for this type; unset follows the item's name. */
+  labelSize?: LabelSize
   sortOrder: number
   active: boolean
   updatedAt: number
