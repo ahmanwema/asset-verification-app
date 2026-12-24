@@ -1,5 +1,6 @@
 import { db, uid } from '../db/db'
 import { allocateTagNumbers, assetCodeFor, deriveCode, formatTag, parseTag } from './tags'
+import { forgetPrintedTags } from './label-prints'
 import { breakdownIsValid } from './queries'
 import type {
   AssetType,
@@ -245,6 +246,11 @@ export async function saveEntry(draft: EntryDraft): Promise<InspectionEntry> {
   }
 
   await db.entries.put(entry)
+  if (existing) {
+    await forgetPrintedTags(
+      existing.tagNumbers.filter((tag) => !tagNumbers.includes(tag)).map((tag) => ({ entryId: id, tag })),
+    )
+  }
   return entry
 }
 
@@ -547,7 +553,7 @@ export async function retagRoomEntries(opts: {
   const requested = opts.changes ?? await planRoomTagNames(opts.roomId)
   if (requested.length === 0) return { changedEntries: 0, changedTags: 0 }
 
-  return db.transaction('rw', db.rooms, db.entries, async () => {
+  return db.transaction('rw', db.rooms, db.entries, db.labelPrints, async () => {
     const room = await db.rooms.get(opts.roomId)
     if (!room) throw new RetagRoomError('room-not-found')
     const allEntries = await db.entries.where('exerciseId').equals(room.exerciseId).toArray()
@@ -641,6 +647,14 @@ export async function retagRoomEntries(opts: {
     }
 
     await db.entries.bulkPut(updatedEntries)
+    // The label on the asset now shows the wrong tag. The new name is cleared
+    // too, for when two items of one entry swap theirs.
+    await forgetPrintedTags(
+      normalized.flatMap(({ entryId, currentTag, proposedTag }) => [
+        { entryId, tag: currentTag },
+        { entryId, tag: proposedTag },
+      ]),
+    )
     return { changedEntries: updatedEntries.length, changedTags: normalized.length }
   })
 }
@@ -696,7 +710,7 @@ export async function changeSelectedAssetNames(opts: {
   )
   if (requested.length === 0) throw new ChangeAssetNamesError('no-selection')
 
-  return db.transaction('rw', db.rooms, db.exercises, db.assetTypes, db.entries, async () => {
+  return db.transaction('rw', db.rooms, db.exercises, db.assetTypes, db.entries, db.labelPrints, async () => {
     const room = await db.rooms.get(opts.roomId)
     if (!room) throw new ChangeAssetNamesError('room-not-found')
     const exercise = await db.exercises.get(room.exerciseId)
@@ -874,6 +888,8 @@ export async function changeSelectedAssetNames(opts: {
 
     updatedEntries.push(destination)
     await db.entries.bulkPut(updatedEntries)
+    // The QR of a small label names the entry, which these items have left.
+    await forgetPrintedTags(selectedUnits.map((unit) => ({ entryId: unit.entry.id, tag: unit.tag })))
     return { changedItems: selectedUnits.length, changedEntries: updatedEntries.length }
   })
 }

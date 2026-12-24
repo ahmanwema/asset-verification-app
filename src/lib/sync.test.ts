@@ -11,6 +11,7 @@ import { db, getMeta, setMeta } from '../db/db'
 import { SEED_DISABLED_KEY, seedIfEmpty } from '../db/seed'
 import { resetDb, seedFixture, type Fixture } from '../test/fixtures'
 import { resolveConflict, saveEntry } from './entries'
+import { setLabelsPrinted } from './label-prints'
 import {
   ACTIVE_ORG_KEY,
   ensureEntryPhotos,
@@ -278,6 +279,23 @@ describe('push', () => {
     const photo = (await db.photos.toArray())[0]
     expect(photo.syncStatus).toBe('synced')
     expect(photo.remoteUrl).toMatch(/^\/api\/photos\//)
+  })
+})
+
+describe('printed labels', () => {
+  it('reach a second device through the server', async () => {
+    await login('admin@test.local', 'secret123')
+    const entry = await saveEntry(draft({ quantity: 2 }))
+    await setLabelsPrinted([{ entryId: entry.id, tag: entry.tagNumbers[0] }], true)
+    const mine = await db.labelPrints.get(entry.id)
+    expect((await syncNow()).ok).toBe(true)
+    expect((await db.labelPrints.get(entry.id))?.syncStatus).toBe('synced')
+
+    // A device that never saw the mark pulls it from the beginning.
+    await db.labelPrints.clear()
+    await setMeta('lastSyncAt', 0)
+    expect((await syncNow()).ok).toBe(true)
+    expect((await db.labelPrints.get(entry.id))?.tags).toEqual(mine?.tags)
   })
 })
 
