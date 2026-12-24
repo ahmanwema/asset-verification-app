@@ -248,6 +248,16 @@ export interface RoomSignoff {
   syncStatus: SyncStatus
 }
 
+/** Which labels of one entry have been printed. The id is the entry's own. */
+export interface LabelPrint {
+  id: string
+  exerciseId: string
+  /** Tag number to the time its label was printed; a tag not listed never was. */
+  tags: Record<string, number>
+  updatedAt: number
+  syncStatus: SyncStatus
+}
+
 export interface Photo {
   id: string
   entryId: string

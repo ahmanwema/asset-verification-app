@@ -6,6 +6,7 @@ import type {
   Floor,
   InspectionEntry,
   Inspector,
+  LabelPrint,
   Meta,
   Organization,
   Photo,
@@ -23,6 +24,7 @@ export class AssetDB extends Dexie {
   inspectors!: Table<Inspector, string>
   entries!: Table<InspectionEntry, string>
   signoffs!: Table<RoomSignoff, string>
+  labelPrints!: Table<LabelPrint, string>
   photos!: Table<Photo, string>
   meta!: Table<Meta, string>
 
@@ -120,6 +122,15 @@ export class AssetDB extends Dexie {
     this.version(7).stores({
       rooms: 'id, floorId, exerciseId, blockId, [floorId+sortOrder], [blockId+sortOrder], updatedAt, syncStatus',
     })
+
+    // v8 remembers which labels have been printed. The previous version of the
+    // app ignored these records while moving its sync mark past them, so the
+    // next sync starts from the beginning to collect any it missed.
+    this.version(8)
+      .stores({ labelPrints: 'id, exerciseId, updatedAt, syncStatus' })
+      .upgrade(async (tx) => {
+        await tx.table('meta').where('key').equals('lastSyncAt').modify({ value: 0 })
+      })
   }
 }
 

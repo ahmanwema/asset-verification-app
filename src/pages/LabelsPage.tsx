@@ -13,6 +13,7 @@ import {
   type LabelSearchTerm,
   type LabelSheet,
 } from '../lib/labels'
+import { setLabelsPrinted } from '../lib/label-prints'
 import { photoBlob } from '../lib/photos'
 import { reissueTagsWithAssetCode } from '../lib/tags'
 import {
@@ -41,6 +42,7 @@ import {
 import PrintSizeSheet from '../components/PrintSizeSheet'
 
 type PhotoFilter = 'all' | 'with' | 'without'
+type PrintFilter = 'all' | 'unprinted' | 'printed'
 
 const MAX_VISIBLE = 200
 
@@ -78,7 +80,7 @@ function ensureLabelPhotos(entryId: string): Promise<number> {
 
 export default function LabelsPage() {
   const t = useT()
-  const { exercise, inspector } = useSession()
+  const { exercise, inspector, canEdit } = useSession()
   const [scope, setScope] = useState<LabelScope>('exercise')
   const [floorId, setFloorId] = useState('')
   const [roomId, setRoomId] = useState('')
@@ -87,6 +89,7 @@ export default function LabelsPage() {
   const [searchFocused, setSearchFocused] = useState(false)
   const [condition, setCondition] = useState<Condition | ''>('')
   const [photoFilter, setPhotoFilter] = useState<PhotoFilter>('all')
+  const [printFilter, setPrintFilter] = useState<PrintFilter>('all')
   const [toPrint, setToPrint] = useState<LabelSheet | null>(null)
   const [busy, setBusy] = useState(false)
   const [toast, setToast] = useState<string | null>(null)
@@ -141,9 +144,11 @@ export default function LabelsPage() {
       if (condition && label.condition !== condition) return false
       if (photoFilter === 'with' && label.photoCount === 0) return false
       if (photoFilter === 'without' && label.photoCount > 0) return false
+      if (printFilter === 'unprinted' && label.printedAt) return false
+      if (printFilter === 'printed' && !label.printedAt) return false
       return labelMatchesSearchTerms(label, searchTerms) && labelMatchesQuery(label, query)
     })
-  }, [sheet, query, searchTerms, condition, photoFilter])
+  }, [sheet, query, searchTerms, condition, photoFilter, printFilter])
 
   const visibleLabels = filteredLabels.slice(0, MAX_VISIBLE)
   const groups = useMemo(() => {
@@ -181,7 +186,8 @@ export default function LabelsPage() {
     return counts
   }, [sheet])
 
-  const hasFilters = Boolean(query.trim() || searchTerms.length || condition || photoFilter !== 'all')
+  const hasFilters = Boolean(query.trim() || searchTerms.length || condition || photoFilter !== 'all' || printFilter !== 'all')
+  const unprintedCount = filteredLabels.filter((label) => !label.printedAt).length
   const selectedTagChanges = tagChanges.filter((change) => change.selected)
   const selectedTagNames = selectedTagChanges.map((change) => change.proposedTag.trim().toUpperCase())
   const tagChangesInvalid = selectedTagNames.some((tag) => !tag || /\s/.test(tag)) ||
@@ -365,6 +371,9 @@ export default function LabelsPage() {
         <h1 className="text-lg font-bold text-slate-900">{t('labels.title')}</h1>
         <p className="text-xs text-slate-500">
           {t('labels.showing', { shown: filteredLabels.length, total: sheet?.labels.length ?? 0 })}
+          {unprintedCount > 0 && (
+            <span className="font-bold text-amber-700"> · {t('labels.unprintedCount', { n: unprintedCount })}</span>
+          )}
         </p>
       </div>
 
@@ -426,6 +435,14 @@ export default function LabelsPage() {
               <option value="all">{t('labels.allPhotos')}</option>
               <option value="with">{t('labels.withPhotos')}</option>
               <option value="without">{t('labels.withoutPhotos')}</option>
+            </Select>
+          </Field>
+
+          <Field label={t('labels.printStatus')}>
+            <Select value={printFilter} onChange={(e) => setPrintFilter(e.target.value as PrintFilter)}>
+              <option value="all">{t('labels.statusAll')}</option>
+              <option value="unprinted">{t('labels.statusUnprinted')}</option>
+              <option value="printed">{t('labels.statusPrinted')}</option>
             </Select>
           </Field>
         </div>
@@ -520,6 +537,7 @@ export default function LabelsPage() {
                 setSearchTerms([])
                 setCondition('')
                 setPhotoFilter('all')
+                setPrintFilter('all')
               }}
             >
               {t('labels.clearFilters')}
@@ -578,6 +596,9 @@ export default function LabelsPage() {
                       <p className="truncate text-xs font-bold text-slate-800">{entry.room || '—'}</p>
                       <p className="truncate text-[11px] text-slate-500">
                         {[entry.block, entry.floor].filter(Boolean).join(' · ')}
+                      </p>
+                      <p className={`text-[11px] font-semibold ${entry.unprinted > 0 ? 'text-amber-700' : 'text-emerald-700'}`}>
+                        {entry.unprinted > 0 ? t('labels.unprintedCount', { n: entry.unprinted }) : t('labels.allPrinted')}
                       </p>
                     </div>
                     <span className="chip shrink-0 bg-slate-100 text-slate-600">{entry.count}</span>
@@ -684,8 +705,11 @@ export default function LabelsPage() {
                           </p>
                         )}
                         {label.serial && <p className="truncate text-[11px] text-slate-400">{label.serial}</p>}
-                        <span className={`chip mt-auto inline-block ${CONDITION_STYLE[label.condition].chip}`}>
-                          {t(`condition.${label.condition}`)}
+                        <span className="mt-auto flex flex-wrap gap-1.5">
+                          <span className={`chip ${CONDITION_STYLE[label.condition].chip}`}>
+                            {t(`condition.${label.condition}`)}
+                          </span>
+                          <PrintedChip printedAt={label.printedAt} />
                         </span>
                       </button>
                       <button
@@ -726,7 +750,12 @@ export default function LabelsPage() {
           setTimeout(() => setToast(null), 2600)
         }}
       />
-      <LabelPhotoSheet label={selected} onClose={() => setSelected(null)} />
+      <LabelPhotoSheet
+        label={selected}
+        printedAt={sheet?.labels.find((l) => l.entryId === selected?.entryId && l.tag === selected.tag)?.printedAt}
+        canMark={canEdit}
+        onClose={() => setSelected(null)}
+      />
       <Sheet
         open={Boolean(retagRoom)}
         onClose={() => {
@@ -1048,6 +1077,18 @@ export default function LabelsPage() {
   )
 }
 
+/** Whether a label has been printed, and on which day. */
+function PrintedChip({ printedAt }: { printedAt?: number }) {
+  const t = useT()
+  return printedAt ? (
+    <span className="chip bg-emerald-100 text-emerald-800">
+      {t('labels.printed', { date: new Date(printedAt).toLocaleDateString('en-GB') })}
+    </span>
+  ) : (
+    <span className="chip bg-amber-100 text-amber-800">{t('labels.notPrinted')}</span>
+  )
+}
+
 /** Large, swipeable photo preview with previous/next controls for every label. */
 function LabelPhotoCarousel({ label }: { label: LabelData }) {
   const t = useT()
@@ -1167,7 +1208,18 @@ function LabelPhotoCarousel({ label }: { label: LabelData }) {
 }
 
 /** Shows every photo attached to the selected label's inspection entry. */
-function LabelPhotoSheet({ label, onClose }: { label: LabelData | null; onClose: () => void }) {
+function LabelPhotoSheet({
+  label,
+  printedAt,
+  canMark,
+  onClose,
+}: {
+  label: LabelData | null
+  /** Read live, so the mark changes while the sheet is open. */
+  printedAt?: number
+  canMark: boolean
+  onClose: () => void
+}) {
   const t = useT()
   const [zoomedPhoto, setZoomedPhoto] = useState<{ id: string; url: string } | null>(null)
 
@@ -1207,9 +1259,19 @@ function LabelPhotoSheet({ label, onClose }: { label: LabelData | null; onClose:
             {[label.block, label.floor, label.room].filter(Boolean).join(' · ')}
             {label.serial ? ` · ${label.serial}` : ''}
           </p>
-          <span className={`chip mt-1 inline-block ${CONDITION_STYLE[label.condition].chip}`}>
-            {t(`condition.${label.condition}`)}
-          </span>
+          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+            <span className={`chip ${CONDITION_STYLE[label.condition].chip}`}>{t(`condition.${label.condition}`)}</span>
+            <PrintedChip printedAt={printedAt} />
+            {canMark && (
+              <button
+                type="button"
+                onClick={() => void setLabelsPrinted([label], !printedAt)}
+                className="px-1 py-1 text-xs font-bold text-brand-700"
+              >
+                {printedAt ? t('labels.markNotPrinted') : t('labels.markPrinted')}
+              </button>
+            )}
+          </div>
         </div>
 
         {photos === undefined ? (

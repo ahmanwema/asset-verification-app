@@ -1639,12 +1639,34 @@ describe('printing labels room by room', () => {
     for (const tag of await tagsOf(roomB.id)) expect(printed).not.toContain(tag)
     expect(printed.match(/class="room-heading"/g)).toHaveLength(1)
 
+    // Nothing counts as printed until someone says the paper came out.
+    expect(await screen.findByText('Did the labels print well?')).toBeTruthy()
+    expect(await db.labelPrints.count()).toBe(0)
+    fireEvent.click(screen.getByRole('button', { name: 'Yes' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(await screen.findAllByText('All labels printed')).toHaveLength(1)
+
+    // An item recorded afterwards is the only one offered for printing.
+    const entryA = (await db.entries.toArray()).find((e) => e.roomId === roomA.id)!
+    await saveEntry({
+      id: entryA.id, exerciseId: exercise.id, room: roomA, floor, assetType, isUnlistedItem: false, quantity: 3,
+      serialNumbers: [], model: '', brand: '', condition: 'G', remarks: '',
+      inspectorId: inspector.id, notPresent: false,
+    })
+    fireEvent.click((await screen.findAllByRole('button', { name: `Print the 3 labels of ${roomA.name}` }))[0])
+    expect(await screen.findByRole('button', { name: 'Not printed yet (1)' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Mini, 28 × 12 mm' }))
+    await waitFor(() => expect(printed.match(/class="av-label mini"/g)).toHaveLength(1))
+    fireEvent.click(await screen.findByRole('button', { name: 'No' }))
+
     // The size tapped applies to every label of the room.
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    fireEvent.click(printRoomA[0])
+    fireEvent.click((await screen.findAllByRole('button', { name: `Print the 3 labels of ${roomA.name}` }))[0])
+    fireEvent.click(await screen.findByRole('button', { name: 'All (3)' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Mini, 28 × 12 mm' }))
-    await waitFor(() => expect(printed.match(/class="av-label mini"/g)).toHaveLength(2))
+    await waitFor(() => expect(printed.match(/class="av-label mini"/g)).toHaveLength(3))
     expect(printed).not.toContain('class="av-label">')
+    fireEvent.click(await screen.findByRole('button', { name: 'No' }))
 
     // The room's own page offers the same choice.
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())

@@ -59,12 +59,18 @@ export default function RoomPage() {
       db.floors.where('exerciseId').equals(room.exerciseId).toArray(),
       db.blocks.where('exerciseId').equals(room.exerciseId).toArray(),
     ])
+    const liveEntries = entries.filter((e) => !e.deleted)
+    const prints = await db.labelPrints.bulkGet(liveEntries.map((e) => e.id))
     return {
       room,
       floor,
       assetTypes: allAssetTypes.filter((a) => a.active),
       allAssetTypes,
-      entries: entries.filter((e) => !e.deleted),
+      entries: liveEntries,
+      /** Labels still to print, by entry id. */
+      unprinted: new Map(
+        liveEntries.map((e, i) => [e.id, e.tagNumbers.filter((tag) => !prints[i]?.tags[tag]).length]),
+      ),
       signoff: signoff && !signoff.deleted ? signoff : undefined,
       inspectors,
       rooms: rooms.filter((candidate) => !candidate.deleted),
@@ -81,12 +87,17 @@ export default function RoomPage() {
   if (data === undefined) return <p className="text-sm text-slate-500">{t('common.loading')}</p>
   if (data === null) return <EmptyState title={t('common.empty')} />
 
-  const { room, floor, assetTypes, allAssetTypes, entries, signoff, inspectors, rooms, floors, blocks } = data
+  const { room, floor, assetTypes, allAssetTypes, entries, signoff, inspectors, rooms, floors, blocks, unprinted } = data
   const byType = new Map(entries.filter((e) => !e.isUnlistedItem).map((e) => [e.assetTypeId, e]))
   const unlisted = entries.filter((e) => e.isUnlistedItem)
   const checked = byType.size
   const itemsFound = entries.filter((e) => !e.notPresent).reduce((n, e) => n + e.quantity, 0)
   const tagCount = entries.reduce((n, e) => n + e.tagNumbers.length, 0)
+  const unprintedCount = [...unprinted.values()].reduce((n, count) => n + count, 0)
+  // Before the first print every item is waiting, and saying so on each row
+  // would tell nobody anything.
+  const waiting = (entry?: InspectionEntry) =>
+    entry && unprintedCount < tagCount ? unprinted.get(entry.id) : undefined
   const signedBy = signoff ? inspectors.find((i) => i.id === signoff.inspectorId)?.name : undefined
   const assetNeedle = assetSearch.trim().toLocaleLowerCase()
   const visibleAssetTypes = assetTypes.filter((assetType) => {
@@ -268,6 +279,11 @@ export default function RoomPage() {
         <ProgressBar value={checked} total={assetTypes.length} />
         <div className="mt-2 flex flex-wrap gap-2 text-[11px] text-slate-500">
           <span>{t('entry.tagCount', { n: tagCount })}</span>
+          {tagCount > 0 && (
+            <span className={unprintedCount > 0 ? 'font-bold text-amber-700' : 'font-bold text-emerald-700'}>
+              · {unprintedCount > 0 ? t('labels.unprintedCount', { n: unprintedCount }) : t('labels.allPrinted')}
+            </span>
+          )}
           {unlisted.length > 0 && <span>· {t('room.unlistedFound', { n: unlisted.length })}</span>}
           {signedBy && <span>· {t('room.signedBy', { name: signedBy })}</span>}
         </div>
@@ -326,6 +342,7 @@ export default function RoomPage() {
                 label={assetName(lang, at.name, at.nameSw)}
                 code={at.code}
                 entry={entry}
+                unprinted={waiting(entry)}
                 disabled={busy}
                 onOpen={() => navigate(`/room/${room.id}/item/${at.id}`)}
                 onNotPresent={canEdit ? () => void quickNotPresent(at.id) : undefined}
@@ -349,6 +366,7 @@ export default function RoomPage() {
                   label={e.unlistedItemName ?? t('entry.unlisted')}
                   code="UL"
                   entry={e}
+                  unprinted={waiting(e)}
                   disabled={busy}
                   onOpen={() => navigate(`/room/${room.id}/item/new?entry=${e.id}`)}
                 />
@@ -729,6 +747,7 @@ function AssetRow({
   label,
   code,
   entry,
+  unprinted = 0,
   disabled,
   onOpen,
   onNotPresent,
@@ -736,6 +755,8 @@ function AssetRow({
   label: string
   code: string
   entry?: InspectionEntry
+  /** Labels of this item still to print, once the room has been printed. */
+  unprinted?: number
   disabled?: boolean
   onOpen: () => void
   onNotPresent?: () => void
@@ -769,6 +790,9 @@ function AssetRow({
                 </span>
               ))}
               {entry.photoIds.length > 0 && <span className="text-slate-400">📷 {entry.photoIds.length}</span>}
+              {unprinted > 0 && (
+                <span className="chip bg-amber-100 text-amber-800">{tr('labels.unprintedCount', { n: unprinted })}</span>
+              )}
             </>
           )}
         </div>

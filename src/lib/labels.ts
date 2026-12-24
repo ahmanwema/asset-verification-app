@@ -26,6 +26,8 @@ export interface LabelData {
   size: LabelSize
   /** Short address for the QR of the smaller sizes; null when the id has none. */
   shortPath: string | null
+  /** When the label was printed; absent while it still has to be. */
+  printedAt?: number
 }
 
 export interface LabelSheet {
@@ -136,7 +138,7 @@ export async function collectLabels(opts: {
   /** Narrows the scope further, for example to the tags of one asset type. */
   include?: (entry: InspectionEntry) => boolean
 }): Promise<LabelSheet> {
-  const [exercise, blocks, floors, rooms, assetTypes, entriesRaw, orgs] = await Promise.all([
+  const [exercise, blocks, floors, rooms, assetTypes, entriesRaw, orgs, prints] = await Promise.all([
     db.exercises.get(opts.exerciseId),
     db.blocks.where('exerciseId').equals(opts.exerciseId).toArray().then((rows) => rows.filter((block) => !block.deleted)),
     db.floors
@@ -152,12 +154,14 @@ export async function collectLabels(opts: {
     db.assetTypes.toArray(),
     db.entries.where('exerciseId').equals(opts.exerciseId).toArray(),
     db.organizations.toArray(),
+    db.labelPrints.where('exerciseId').equals(opts.exerciseId).toArray(),
   ])
 
   const blockById = new Map(blocks.map((b) => [b.id, b]))
   const floorById = new Map(floors.map((f) => [f.id, f]))
   const roomById = new Map(rooms.map((r) => [r.id, r]))
   const typeById = new Map(assetTypes.map((a) => [a.id, a]))
+  const printsByEntry = new Map(prints.map((p) => [p.id, p.tags]))
   const org = orgs.find((o) => o.id === exercise?.orgId)
 
   const inScope = entriesRaw.filter((e) => {
@@ -213,6 +217,7 @@ export async function collectLabels(opts: {
         condition: e.condition,
         size: labelSizeFor(typeById.get(e.assetTypeId ?? ''), description),
         shortPath: shortLabelPath(e, tag),
+        printedAt: printsByEntry.get(e.id)?.[tag],
         blockOrder: block?.sortOrder ?? Number.MAX_SAFE_INTEGER,
         floorOrder: floor?.sortOrder ?? Number.MAX_SAFE_INTEGER,
         roomOrder: room?.sortOrder ?? Number.MAX_SAFE_INTEGER,
@@ -269,6 +274,8 @@ export interface LabelRoomSummary {
   floor: string
   room: string
   count: number
+  /** How many of them have not been printed yet. */
+  unprinted: number
 }
 
 /**
@@ -280,10 +287,13 @@ export function roomsInLabels(labels: LabelData[]): LabelRoomSummary[] {
   const grouped = new Map<string, LabelRoomSummary>()
   for (const label of labels) {
     const current = grouped.get(label.roomId)
-    if (current) current.count += 1
-    else {
+    const unprinted = label.printedAt ? 0 : 1
+    if (current) {
+      current.count += 1
+      current.unprinted += unprinted
+    } else {
       const { roomId, block, floor, room } = label
-      grouped.set(roomId, { roomId, block, floor, room, count: 1 })
+      grouped.set(roomId, { roomId, block, floor, room, count: 1, unprinted })
     }
   }
   return [...grouped.values()]
