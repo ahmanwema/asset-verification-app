@@ -8,12 +8,12 @@ import {
   labelSearchSuggestions,
   roomsInLabels,
   type LabelData,
-  type LabelScope,
   type LabelSearchField,
   type LabelSearchTerm,
   type LabelSheet,
 } from '../lib/labels'
 import { setLabelsPrinted } from '../lib/label-prints'
+import { WHOLE_EXERCISE, labelInScope, type LabelScopeChoice } from '../lib/label-scope'
 import { photoBlob } from '../lib/photos'
 import { reissueTagsWithAssetCode } from '../lib/tags'
 import {
@@ -40,11 +40,15 @@ import {
   Toast,
 } from '../components/ui'
 import PrintSizeSheet from '../components/PrintSizeSheet'
+import ScopePicker, { useScopeSummary } from '../components/ScopePicker'
 
 type PhotoFilter = 'all' | 'with' | 'without'
 type PrintFilter = 'all' | 'unprinted' | 'printed'
 
 const MAX_VISIBLE = 200
+const NO_LABELS: LabelData[] = []
+
+const labelKey = (label: LabelData) => `${label.entryId}\u0000${label.tag}`
 
 interface EditableTagChange extends RoomTagChange {
   selected: boolean
@@ -81,9 +85,9 @@ function ensureLabelPhotos(entryId: string): Promise<number> {
 export default function LabelsPage() {
   const t = useT()
   const { exercise, inspector, canEdit } = useSession()
-  const [scope, setScope] = useState<LabelScope>('exercise')
-  const [floorId, setFloorId] = useState('')
-  const [roomId, setRoomId] = useState('')
+  const [scope, setScope] = useState<LabelScopeChoice>(WHOLE_EXERCISE)
+  /** Labels ticked one by one; null while labels are not being ticked. */
+  const [picked, setPicked] = useState<Set<string> | null>(null)
   const [query, setQuery] = useState('')
   const [searchTerms, setSearchTerms] = useState<LabelSearchTerm[]>([])
   const [searchFocused, setSearchFocused] = useState(false)
@@ -107,20 +111,6 @@ export default function LabelsPage() {
   const [roomListOpen, setRoomListOpen] = useState(false)
   const [roomFilter, setRoomFilter] = useState('')
 
-  const floors = useLiveQuery(async () => {
-    if (!exercise) return []
-    return (await db.floors.where('exerciseId').equals(exercise.id).toArray())
-      .filter((floor) => !floor.deleted)
-      .sort((a, b) => a.sortOrder - b.sortOrder)
-  }, [exercise?.id])
-
-  const rooms = useLiveQuery(async () => {
-    if (!floorId) return []
-    return (await db.rooms.where('floorId').equals(floorId).toArray())
-      .filter((room) => !room.deleted)
-      .sort((a, b) => a.sortOrder - b.sortOrder)
-  }, [floorId])
-
   const assetTypes = useLiveQuery(async () => {
     if (!exercise) return []
     return (await db.assetTypes.where('orgId').equals(exercise.orgId).toArray())
@@ -130,17 +120,21 @@ export default function LabelsPage() {
 
   const sheet = useLiveQuery(async () => {
     if (!exercise) return undefined
-    return collectLabels({ exerciseId: exercise.id, scope, roomId, floorId })
-  }, [exercise?.id, scope, roomId, floorId])
+    return collectLabels({ exerciseId: exercise.id, scope: 'exercise' })
+  }, [exercise?.id])
+
+  const allLabels = sheet?.labels ?? NO_LABELS
+  const scopeSummary = useScopeSummary(allLabels, scope)
 
   const suggestions = useMemo(
-    () => labelSearchSuggestions(sheet?.labels ?? [], searchTerms, query),
-    [sheet, searchTerms, query],
+    () => labelSearchSuggestions(allLabels.filter((label) => labelInScope(label, scope)), searchTerms, query),
+    [allLabels, scope, searchTerms, query],
   )
 
   const filteredLabels = useMemo(() => {
     if (!sheet) return []
     return sheet.labels.filter((label) => {
+      if (!labelInScope(label, scope)) return false
       if (condition && label.condition !== condition) return false
       if (photoFilter === 'with' && label.photoCount === 0) return false
       if (photoFilter === 'without' && label.photoCount > 0) return false
@@ -148,7 +142,12 @@ export default function LabelsPage() {
       if (printFilter === 'printed' && !label.printedAt) return false
       return labelMatchesSearchTerms(label, searchTerms) && labelMatchesQuery(label, query)
     })
-  }, [sheet, query, searchTerms, condition, photoFilter, printFilter])
+  }, [sheet, scope, query, searchTerms, condition, photoFilter, printFilter])
+
+  // Ticks outlive a changed filter, so labels can be gathered over several
+  // searches. They are looked up afresh in case an item has since been removed.
+  const pickedLabels = picked ? allLabels.filter((label) => picked.has(labelKey(label))) : NO_LABELS
+  const labelsToPrint = pickedLabels.length > 0 ? pickedLabels : filteredLabels
 
   const visibleLabels = filteredLabels.slice(0, MAX_VISIBLE)
   const groups = useMemo(() => {
@@ -186,7 +185,19 @@ export default function LabelsPage() {
     return counts
   }, [sheet])
 
-  const hasFilters = Boolean(query.trim() || searchTerms.length || condition || photoFilter !== 'all' || printFilter !== 'all')
+  const summary = (pickedLabels.length > 0
+    ? [t('labels.pickedCount', { n: pickedLabels.length })]
+    : [
+        ...Object.values(scopeSummary),
+        condition && t(`condition.${condition}`),
+        photoFilter !== 'all' && t(photoFilter === 'with' ? 'labels.withPhotos' : 'labels.withoutPhotos'),
+        printFilter !== 'all' && t(printFilter === 'printed' ? 'labels.statusPrinted' : 'labels.statusUnprinted'),
+        ...searchTerms.map((term) => term.value),
+        query.trim(),
+      ]
+  ).filter(Boolean).join(' · ') || t('labels.exercise')
+
+  const hasFilters = Object.values(scopeSummary).some(Boolean) || Boolean(query.trim() || searchTerms.length || condition || photoFilter !== 'all' || printFilter !== 'all')
   const unprintedCount = filteredLabels.filter((label) => !label.printedAt).length
   const selectedTagChanges = tagChanges.filter((change) => change.selected)
   const selectedTagNames = selectedTagChanges.map((change) => change.proposedTag.trim().toUpperCase())
@@ -204,7 +215,7 @@ export default function LabelsPage() {
   if (!exercise) return <EmptyState title={t('common.empty')} />
 
   /** Every print button leads to the size choice, which does the printing. */
-  function doPrint(labels: LabelData[] = filteredLabels) {
+  function doPrint(labels: LabelData[] = labelsToPrint) {
     if (sheet && labels.length > 0) setToPrint({ ...sheet, labels })
   }
 
@@ -378,47 +389,9 @@ export default function LabelsPage() {
       </div>
 
       <Card className="space-y-3 p-4">
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Field label={t('labels.scope')}>
-            <Select value={scope} onChange={(e) => setScope(e.target.value as LabelScope)}>
-              <option value="exercise">{t('labels.exercise')}</option>
-              <option value="floor">{t('labels.floor')}</option>
-              <option value="room">{t('labels.room')}</option>
-            </Select>
-          </Field>
+        <ScopePicker labels={allLabels} scope={scope} onChange={setScope} />
 
-          {(scope === 'floor' || scope === 'room') && (
-            <Field label={t('common.floor')}>
-              <Select
-                value={floorId}
-                onChange={(e) => {
-                  setFloorId(e.target.value)
-                  setRoomId('')
-                }}
-              >
-                <option value="">—</option>
-                {floors?.map((floor) => (
-                  <option key={floor.id} value={floor.id}>
-                    {floor.name}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-          )}
-
-          {scope === 'room' && (
-            <Field label={t('common.room')}>
-              <Select value={roomId} onChange={(e) => setRoomId(e.target.value)} disabled={!floorId}>
-                <option value="">—</option>
-                {rooms?.map((room) => (
-                  <option key={room.id} value={room.id}>
-                    {room.name}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-          )}
-
+        <div className="grid gap-3 sm:grid-cols-3">
           <Field label={t('entry.condition')}>
             <Select value={condition} onChange={(e) => setCondition(e.target.value as Condition | '')}>
               <option value="">{t('labels.allConditions')}</option>
@@ -531,8 +504,9 @@ export default function LabelsPage() {
           {hasFilters && (
             <button
               type="button"
-              className="font-bold text-brand-700"
+              className="text-xs font-bold text-brand-700"
               onClick={() => {
+                setScope(WHOLE_EXERCISE)
                 setQuery('')
                 setSearchTerms([])
                 setCondition('')
@@ -545,8 +519,36 @@ export default function LabelsPage() {
           )}
         </div>
 
-        <Button full onClick={() => doPrint()} disabled={busy || filteredLabels.length === 0}>
-          {t('labels.print')} — {t('labels.count', { n: filteredLabels.length })}
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-slate-100 pt-3 text-xs font-bold text-brand-700">
+          <button
+            type="button"
+            className="text-xs"
+            aria-pressed={picked !== null}
+            onClick={() => setPicked(picked ? null : new Set())}
+          >
+            {picked ? t('labels.stopPicking') : t('labels.pickLabels')}
+          </button>
+          {picked && (
+            <button
+              type="button"
+              className="text-xs"
+              onClick={() => setPicked(new Set([...picked, ...filteredLabels.map(labelKey)]))}
+              disabled={filteredLabels.length === 0}
+            >
+              {t('labels.pickAllShown', { n: filteredLabels.length })}
+            </button>
+          )}
+          {picked && picked.size > 0 && (
+            <button type="button" className="text-xs" onClick={() => setPicked(new Set())}>
+              {t('labels.clearTagSelection')}
+            </button>
+          )}
+          {picked && <p className="w-full font-normal text-slate-500">{t('labels.pickHint')}</p>}
+        </div>
+
+        <p className="text-sm font-semibold text-slate-700" data-testid="print-summary">{summary}</p>
+        <Button full onClick={() => doPrint()} disabled={busy || labelsToPrint.length === 0}>
+          {t('labels.print')} — {t('labels.count', { n: labelsToPrint.length })}
         </Button>
       </Card>
 
@@ -633,14 +635,14 @@ export default function LabelsPage() {
           <div className="space-y-3">
             {groups.map((group) => (
               <section key={group.roomId}>
-                <div className="mb-1.5 flex items-center justify-between gap-2 px-1">
+                <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 px-1">
                   <div className="min-w-0">
                     <p className="truncate text-xs font-bold text-slate-800">{group.room || '—'}</p>
                     <p className="truncate text-[11px] text-slate-500">
                       {[group.block, group.floor].filter(Boolean).join(' · ')}
                     </p>
                   </div>
-                  <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     {inspector?.role === 'admin' && (
                       <button
                         type="button"
@@ -686,6 +688,19 @@ export default function LabelsPage() {
                 <Card className="divide-y divide-slate-100 p-0">
                   {group.labels.map((label) => (
                     <div key={label.tag} className="flex w-full items-center gap-3 px-3 py-3">
+                      {picked && (
+                        <input
+                          type="checkbox"
+                          checked={picked.has(labelKey(label))}
+                          onChange={() => {
+                            const next = new Set(picked)
+                            if (!next.delete(labelKey(label))) next.add(labelKey(label))
+                            setPicked(next)
+                          }}
+                          className="h-6 w-6 shrink-0 accent-brand-700"
+                          aria-label={t('labels.pickLabel', { tag: label.tag })}
+                        />
+                      )}
                       <LabelPhotoCarousel label={label} />
                       <button
                         type="button"

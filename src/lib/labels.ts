@@ -20,6 +20,11 @@ export interface LabelData {
   /** The entry this tag belongs to, so its photos can be shown before printing. */
   entryId: string
   roomId: string
+  floorId: string
+  /** Empty when the room belongs to no block. */
+  blockId: string
+  /** When this item was recorded, which may be after the rest of its entry. */
+  recordedAt: number
   /** False when the label still contains codes from a room it was moved out of. */
   tagMatchesLocation: boolean
   condition: Condition
@@ -43,9 +48,26 @@ export interface LabelSearchTerm {
   value: string
 }
 
-/** Selected suggestion chips are field-specific and combine with AND logic. */
+/** Chips of one field are alternatives (this room or that one); different fields narrow each other. */
 export function labelMatchesSearchTerms(label: LabelData, terms: LabelSearchTerm[]): boolean {
-  return terms.every((term) => label[term.field].localeCompare(term.value, undefined, { sensitivity: 'base' }) === 0)
+  const matches = (term: LabelSearchTerm) =>
+    label[term.field].localeCompare(term.value, undefined, { sensitivity: 'base' }) === 0
+  return terms.every((term) => terms.some((other) => other.field === term.field && matches(other)))
+}
+
+/**
+ * When one tag joined its entry. Raising a quantity from 20 to 21 keeps the
+ * entry's own date, so the item found later is dated by the edit that added it.
+ */
+export function tagRecordedAt(entry: InspectionEntry, tag: string): number {
+  const added = (entry.editHistory ?? []).filter((edit) => {
+    if (edit.field !== 'tagNumbers') return false
+    const before = edit.oldValue.split(', ').filter(Boolean)
+    const after = edit.newValue.split(', ').filter(Boolean)
+    // The same number of tags means a rename, not another item.
+    return after.length > before.length && after.includes(tag) && !before.includes(tag)
+  })
+  return added.at(-1)?.editedAt ?? entry.inspectedAt
 }
 
 /** Builds de-duplicated location, asset and brand suggestions from the current result set. */
@@ -62,7 +84,6 @@ export function labelSearchSuggestions(
   const selectedKeys = new Set(selected.map((term) => `${term.field}\u0000${term.value.toLocaleLowerCase()}`))
   const options = new Map<string, LabelSearchTerm>()
   for (const label of labels) {
-    if (!labelMatchesSearchTerms(label, selected)) continue
     // With an empty search, show every room immediately. Once a block is
     // selected, place its floors above the rooms so the user can narrow the
     // location hierarchically. Typed searches still cover every field.
@@ -81,6 +102,8 @@ export function labelSearchSuggestions(
           ]
         : [{ field: 'room', value: label.room }]
     for (const candidate of candidates) {
+      // Another room is still on offer after one is chosen, to print them together.
+      if (!labelMatchesSearchTerms(label, selected.filter((term) => term.field !== candidate.field))) continue
       const value = candidate.value.trim()
       const key = `${candidate.field}\u0000${value.toLocaleLowerCase()}`
       if (!value || selectedKeys.has(key) || (needle && !value.toLocaleLowerCase().includes(needle))) continue
@@ -213,6 +236,9 @@ export async function collectLabels(opts: {
         photoIds,
         entryId: e.id,
         roomId: e.roomId,
+        floorId: floor?.id ?? '',
+        blockId: block?.id ?? '',
+        recordedAt: tagRecordedAt(e, tag),
         tagMatchesLocation,
         condition: e.condition,
         size: labelSizeFor(typeById.get(e.assetTypeId ?? ''), description),
