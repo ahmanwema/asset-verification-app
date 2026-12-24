@@ -1680,6 +1680,47 @@ describe('printing labels room by room', () => {
   }, 15_000)
 })
 
+describe('choosing what to print', () => {
+  it('combines rooms and ticked labels, and says what will print', async () => {
+    const exercise = (await db.exercises.toArray())[0]
+    const inspector = (await db.inspectors.toArray())[0]
+    const floor = (await db.floors.toArray()).find((f) => f.name === '1st Floor')!
+    const assetType = (await db.assetTypes.toArray()).find((type) => type.active)!
+    const rooms = (await db.rooms.toArray()).filter((r) => r.floorId === floor.id).slice(0, 3)
+    for (const room of rooms) {
+      await saveEntry({
+        exerciseId: exercise.id, room, floor, assetType, isUnlistedItem: false, quantity: 2,
+        serialNumbers: [], model: '', brand: '', condition: 'G', remarks: '',
+        inspectorId: inspector.id, notPresent: false,
+      })
+    }
+    await signIn()
+    fireEvent.click(await screen.findByText('Labels'))
+    const summary = await screen.findByTestId('print-summary')
+    expect(await screen.findByRole('button', { name: 'Print labels — 6 labels' })).toBeTruthy()
+    expect(summary.textContent).toBe('Whole exercise')
+
+    fireEvent.click(screen.getByRole('button', { name: /All rooms/ }))
+    const sheet = await screen.findByRole('dialog', { name: 'Room' })
+    const boxes = within(sheet).getAllByRole('checkbox')
+    expect(boxes).toHaveLength(3)
+    fireEvent.click(boxes[0])
+    fireEvent.click(within(sheet).getAllByRole('checkbox')[1])
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Done' }))
+    expect(screen.getByRole('button', { name: 'Print labels — 4 labels' })).toBeTruthy()
+
+    // One ticked label prints alone, and stays ticked once the rooms change.
+    fireEvent.click(screen.getByRole('button', { name: 'Tick labels one by one' }))
+    fireEvent.click(screen.getAllByRole('checkbox', { name: /^Tick / })[0])
+    expect(screen.getByRole('button', { name: 'Print labels — 1 labels' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
+    expect(screen.getByRole('button', { name: 'Print labels — 1 labels' })).toBeTruthy()
+    expect(summary.textContent).toBe('Labels ticked: 1')
+    fireEvent.click(screen.getByRole('button', { name: 'Stop ticking' }))
+    expect(screen.getByRole('button', { name: 'Print labels — 6 labels' })).toBeTruthy()
+  }, 15_000)
+})
+
 describe('a read-only account', () => {
   async function signInAsViewer() {
     const exercise = (await db.exercises.toArray())[0]

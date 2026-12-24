@@ -14,7 +14,7 @@ const entry = {
 function label(size: LabelSize): LabelData {
   return {
     tag: entry.tagNumbers[1], description: 'Computer <Mouse>', block: 'Main', floor: 'Ground', room: 'Computer Lab 1',
-    serial: '', brand: 'HP', model: '', photoCount: 0, photoIds: [], entryId: entry.id, roomId: 'r1',
+    serial: '', brand: 'HP', model: '', photoCount: 0, photoIds: [], entryId: entry.id, roomId: 'r1', floorId: 'f1', blockId: 'b1', recordedAt: 0,
     tagMatchesLocation: true, condition: 'G', size, shortPath: shortLabelPath(entry, entry.tagNumbers[1]),
   }
 }
