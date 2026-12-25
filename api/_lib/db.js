@@ -33,7 +33,9 @@ async function getPool() {
     const { default: pg } = await import('pg')
     pool = new pg.Pool({
       connectionString: CONNECTION,
-      max: 1,
+      // One per serverless instance; serve-hosted.mjs, a single process for every
+      // request, raises it so a long sync does not hold up the rest.
+      max: Number(process.env.POSTGRES_POOL_MAX) || 1,
       idleTimeoutMillis: 10_000,
       connectionTimeoutMillis: 10_000,
     })

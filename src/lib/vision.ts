@@ -3,8 +3,7 @@ import { blobToBase64 } from './photos'
 import { getServerUrl, getToken } from './sync'
 import type { Condition } from '../types'
 
-export const VISION_MODELS = ['gpt-5.4-mini', 'gpt-5.4', 'gpt-4o', 'gpt-4o-mini'] as const
-export type VisionModel = (typeof VISION_MODELS)[number]
+export type AiProvider = 'openai' | 'claude'
 
 export interface VisionResult {
   assetTypeCode: string
@@ -47,15 +46,17 @@ export interface VisionAvailability {
   configured: boolean
   model: string
   models: string[]
+  /** Services that can sort asset types; absent on an older server. */
+  providers?: AiProvider[]
 }
 
 /** The model preference is per device, so a team can run mini on spare phones. */
-export async function getVisionModel(): Promise<VisionModel | null> {
-  const stored = await getMeta<string | null>('visionModel', null)
-  return VISION_MODELS.includes(stored as VisionModel) ? (stored as VisionModel) : null
+export async function getVisionModel(): Promise<string | null> {
+  // The server ignores a model it does not offer, so this needs no list.
+  return getMeta<string | null>('visionModel', null)
 }
 
-export async function setVisionModel(model: VisionModel | null): Promise<void> {
+export async function setVisionModel(model: string | null): Promise<void> {
   await setMeta('visionModel', model)
 }
 
@@ -76,6 +77,7 @@ async function buildContext(opts: {
   roomId?: string
   expectedAssetName?: string
   purpose?: 'entry' | 'catalog'
+  categories?: string[]
 }) {
   const room = opts.roomId ? await db.rooms.get(opts.roomId) : undefined
   const floor = room ? await db.floors.get(room.floorId) : undefined
@@ -86,11 +88,12 @@ async function buildContext(opts: {
     floorName: floor?.name ?? '',
     expectedAssetName: opts.expectedAssetName ?? '',
     purpose: opts.purpose ?? 'entry',
+    categories: opts.categories,
   }
 }
 
 /**
- * Sends one photo to the server for identification. The OpenAI key stays on the
+ * Sends one photo to the server for identification. The API key stays on the
  * server — the phone only ever talks to the sync API, which is also why this
  * needs the device to be connected and signed in to that server.
  */
@@ -107,7 +110,7 @@ export const MAX_IDENTIFY_IMAGES = 4
  */
 export async function identifyPhoto(
   input: Blob | Blob[],
-  opts: { roomId?: string; expectedAssetName?: string; purpose?: 'entry' | 'catalog' },
+  opts: { roomId?: string; expectedAssetName?: string; purpose?: 'entry' | 'catalog'; categories?: string[] },
 ): Promise<VisionOutcome> {
   if (typeof navigator !== 'undefined' && !navigator.onLine) return { ok: false, error: 'offline' }
 

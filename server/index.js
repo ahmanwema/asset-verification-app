@@ -20,6 +20,7 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { DatabaseSync } from 'node:sqlite'
+import { handleClassify } from './classify.js'
 import { handleVisionIdentify, visionStatus } from './vision.js'
 import { SYNC_TABLES, TOKEN_TTL_MS, decideRecord, userFromInspector } from './sync-rules.js'
 import { newUserId, scryptHash, sha256, verifyPassword } from './crypto.js'
@@ -397,6 +398,18 @@ const server = http.createServer(async (req, res) => {
       return
     }
 
+    if (pathname === '/api/classify' && req.method === 'POST') {
+      const user = userForRequest(req)
+      if (!user) {
+        sendJson(res, 401, { error: 'unauthorized' })
+        return
+      }
+      const body = JSON.parse((await readBody(req)).toString('utf8') || '{}')
+      const { status, payload } = await handleClassify(user, body)
+      sendJson(res, status, payload)
+      return
+    }
+
     if (pathname.startsWith('/api/')) {
       sendJson(res, 404, { error: 'unknown-endpoint' })
       return
@@ -419,7 +432,7 @@ server.listen(PORT, () => {
   console.log(
     vision.configured
       ? `[vision] photo recognition enabled (${vision.model})`
-      : '[vision] disabled — set OPENAI_API_KEY in .env to enable photo recognition',
+      : '[vision] disabled — set OPENAI_API_KEY or ANTHROPIC_API_KEY in .env to enable photo recognition',
   )
   if (fs.existsSync(DIST_DIR)) console.log(`[server] serving PWA from ${DIST_DIR}`)
   else console.log('[server] dist/ not built yet — run `npm run build` to serve the app from here')

@@ -19,14 +19,15 @@ import {
 import type { StringKey } from '../i18n/strings'
 import { startFresh } from '../db/seed'
 import {
-  VISION_MODELS,
   checkVisionAvailability,
   getVisionModel,
   identifyPhoto,
   setVisionModel,
   type VisionAvailability,
-  type VisionModel,
 } from '../lib/vision'
+import { AI_ERRORS, CategoryOptions, CategoryRatesCard, ClassifyCard } from '../components/CategorySetup'
+import { categoryChoices } from '../lib/categories'
+import { classifyAssetTypes } from '../lib/classify'
 import { useSession } from '../state/session'
 import { useT } from '../i18n'
 import {
@@ -66,7 +67,7 @@ async function patchInspector(id: string, fields: Partial<Inspector>) {
 
 export default function SetupPage() {
   const t = useT()
-  const { exercise, isAdmin, refresh } = useSession()
+  const { exercise, inspector, isAdmin, refresh } = useSession()
   const [tab, setTab] = useState<Tab>('org')
   const [toast, setToast] = useState<string | null>(null)
 
@@ -110,7 +111,7 @@ export default function SetupPage() {
         <OrgTab canEdit={isAdmin} exerciseId={exercise?.id} onSaved={() => void refresh()} flash={flash} />
       )}
       {tab === 'floors' && <FloorsTab canEdit={isAdmin} exerciseId={exercise?.id} flash={flash} />}
-      {tab === 'assets' && <AssetsTab canEdit={isAdmin} orgId={exercise?.orgId} flash={flash} />}
+      {tab === 'assets' && <AssetsTab canEdit={isAdmin} orgId={exercise?.orgId} exerciseId={exercise?.id} actorId={inspector?.id ?? ''} flash={flash} />}
       {tab === 'team' && <TeamTab canEdit={isAdmin} flash={flash} />}
       {tab === 'data' && <DataTab />}
 
@@ -646,12 +647,25 @@ function FloorsTab({
 
 // -------------------------------------------------------------- assets -----
 
-function AssetsTab({ canEdit, orgId, flash }: { canEdit: boolean; orgId?: string; flash: (m: string) => void }) {
+function AssetsTab({
+  canEdit,
+  orgId,
+  exerciseId,
+  actorId,
+  flash,
+}: {
+  canEdit: boolean
+  orgId?: string
+  exerciseId?: string
+  actorId: string
+  flash: (m: string) => void
+}) {
   const t = useT()
   const [name, setName] = useState('')
   const [nameSw, setNameSw] = useState('')
   const [code, setCode] = useState('')
   const [category, setCategory] = useState('Other')
+  const [detecting, setDetecting] = useState(false)
   const [identifying, setIdentifying] = useState(false)
   const [aiSuggested, setAiSuggested] = useState(false)
   const [confidence, setConfidence] = useState(0)
@@ -662,14 +676,33 @@ function AssetsTab({ canEdit, orgId, flash }: { canEdit: boolean; orgId?: string
   }, [previewUrl])
 
   const data = useLiveQuery(async () => {
-    const [assetTypes, entries] = await Promise.all([db.assetTypes.orderBy('sortOrder').toArray(), db.entries.toArray()])
+    const [assetTypes, entries, org] = await Promise.all([
+      db.assetTypes.orderBy('sortOrder').toArray(),
+      db.entries.toArray(),
+      orgId ? db.organizations.get(orgId) : undefined,
+    ])
     const used = new Set(entries.filter((e) => !e.deleted).map((e) => e.assetTypeId))
-    return { assetTypes, used }
-  }, [])
+    return { assetTypes, used, org }
+  }, [orgId])
 
   if (!data) return <p className="text-sm text-slate-500">{t('common.loading')}</p>
 
-  const { assetTypes, used } = data
+  const { assetTypes, used, org } = data
+  const choices = categoryChoices(org)
+  const categoryNames = choices.map((choice) => choice.name)
+
+  /** Fills the category from a typed name, unless one was chosen by hand. */
+  async function suggestCategory() {
+    const typed = name.trim()
+    if (!typed || category !== 'Other') return
+    setDetecting(true)
+    const outcome = await classifyAssetTypes([{ id: 'new', name: typed, nameSw, category: '' }], choices)
+    setDetecting(false)
+    const suggestion = outcome.ok ? outcome.suggestions.get('new') : undefined
+    if (suggestion) setCategory((current) => (current === 'Other' ? suggestion.category : current))
+    // Working offline or without a key is normal; a failed request is not.
+    else if (outcome.ok || !['offline', 'not-connected', 'vision-not-configured'].includes(outcome.error)) flash(t('cat.chooseManually'))
+  }
 
   async function add() {
     const n = name.trim()
@@ -709,19 +742,9 @@ function AssetsTab({ canEdit, orgId, flash }: { canEdit: boolean; orgId?: string
     setPreviewUrl(URL.createObjectURL(file))
     try {
       const { blob } = await compressImage(file)
-      const outcome = await identifyPhoto(blob, { purpose: 'catalog' })
+      const outcome = await identifyPhoto(blob, { purpose: 'catalog', categories: categoryNames })
       if (!outcome.ok) {
-        const messages: Record<string, StringKey> = {
-          offline: 'ai.offline',
-          'not-connected': 'ai.notConnected',
-          'vision-not-configured': 'ai.notConfigured',
-          'vision-timeout': 'ai.timeout',
-          'vision-unreachable': 'ai.unreachable',
-          'vision-upstream': 'ai.upstream',
-          'vision-bad-response': 'ai.badResponse',
-          unauthorized: 'ai.notConnected',
-        }
-        flash(t(messages[outcome.error] ?? 'ai.failed'))
+        flash(t(AI_ERRORS[outcome.error] ?? 'ai.failed'))
         return
       }
 
@@ -782,13 +805,15 @@ function AssetsTab({ canEdit, orgId, flash }: { canEdit: boolean; orgId?: string
                 onBlur={(e) => void patchAsset(at.id, { nameSw: e.target.value })}
                 className="py-2 text-sm"
               />
-              <TextInput
-                defaultValue={at.category}
-                placeholder={t('common.category')}
+              <Select
+                value={at.category}
+                aria-label={`${t('common.category')}: ${at.name}`}
                 disabled={!canEdit}
-                onBlur={(e) => void patchAsset(at.id, { category: e.target.value })}
+                onChange={(e) => void patchAsset(at.id, { category: e.target.value })}
                 className="py-2 text-sm"
-              />
+              >
+                <CategoryOptions choices={categoryNames} current={at.category} />
+              </Select>
             </div>
             <Select
               value={labelSizeFor(at, at.name)}
@@ -886,6 +911,7 @@ function AssetsTab({ canEdit, orgId, flash }: { canEdit: boolean; orgId?: string
                 placeholder={t('setup.assetNameEn')}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
+                onBlur={() => void suggestCategory()}
               />
             </Field>
             <Field label={t('common.code')}>
@@ -906,17 +932,21 @@ function AssetsTab({ canEdit, orgId, flash }: { canEdit: boolean; orgId?: string
               />
             </Field>
             <Field label={t('common.category')}>
-              <TextInput
-                placeholder={t('common.category')}
-                value={category}
-                onChange={(e) => setCategory(e.target.value)}
-              />
+              <Select value={category} onChange={(e) => setCategory(e.target.value)}>
+                <CategoryOptions choices={categoryNames} current={category} />
+              </Select>
+              {detecting && <p role="status" className="mt-1 text-xs text-slate-500">{t('cat.detecting')}</p>}
             </Field>
           </div>
           <Button full onClick={() => void add()}>
             {aiSuggested ? t('setup.acceptAssetSuggestion') : t('setup.addAsset')}
           </Button>
         </Card>
+      )}
+
+      {canEdit && <ClassifyCard org={org} assetTypes={assetTypes} flash={flash} />}
+      {org && (
+        <CategoryRatesCard org={org} assetTypes={assetTypes} exerciseId={exerciseId} actorId={actorId} canEdit={canEdit} flash={flash} />
       )}
     </div>
   )
@@ -1222,7 +1252,7 @@ function InviteLinks({ flash }: { flash: (m: string) => void }) {
 function VisionSettings() {
   const t = useT()
   const [availability, setAvailability] = useState<VisionAvailability | null | undefined>(undefined)
-  const [model, setModel] = useState<VisionModel | ''>('')
+  const [model, setModel] = useState('')
 
   useEffect(() => {
     let cancelled = false
@@ -1259,15 +1289,15 @@ function VisionSettings() {
       </p>
       <Field label={t('ai.model')} hint={t('ai.modelHint')}>
         <Select
-          value={model}
+          value={availability?.models.includes(model) ? model : ''}
           onChange={(e) => {
-            const next = (e.target.value || null) as VisionModel | null
+            const next = e.target.value || null
             setModel(next ?? '')
             void setVisionModel(next)
           }}
         >
           <option value="">{`${t('common.none')} — ${availability?.model ?? 'gpt-4o'}`}</option>
-          {VISION_MODELS.map((m) => (
+          {(availability?.models ?? []).map((m) => (
             <option key={m} value={m}>
               {m}
             </option>

@@ -1,7 +1,13 @@
+import { CLAUDE_MODELS, claudeConfigured, claudeModel, askClaude } from './claude.js'
+
 /**
  * Photo recognition for the asset verification app.
  *
- * The OpenAI key lives on this server and never reaches the phone: the PWA
+ * OpenAI (configured below) and Claude (claude.js) can both be set up. OpenAI
+ * reads the photos by default when it has a key; a device may pick a Claude
+ * model instead in Setup.
+ *
+ * The key lives on this server and never reaches the phone: the PWA
  * posts a compressed photo to /api/vision/identify, this module calls the
  * vision model, and only the normalised result goes back to the device.
  *
@@ -47,11 +53,15 @@ export function defaultModel() {
 }
 
 export function visionStatus() {
+  const openai = Boolean(process.env.OPENAI_API_KEY)
+  const claude = claudeConfigured()
   return {
-    configured: Boolean(process.env.OPENAI_API_KEY),
-    model: defaultModel(),
+    configured: openai || claude,
+    model: claude && !openai ? claudeModel() : defaultModel(),
     effort: reasoningEffort(),
-    models: VISION_MODELS,
+    models: [...(openai || !claude ? VISION_MODELS : []), ...(claude ? CLAUDE_MODELS : [])],
+    /** Which services can sort asset types; with both, the app compares them. */
+    providers: [...(openai ? ['openai'] : []), ...(claude ? ['claude'] : [])],
   }
 }
 
@@ -96,6 +106,12 @@ Condition rubric:
 
 Write text values in English and in sentence case, except itemNameSw which must be in Kiswahili. Every field is a string except "quantity" and "confidence", which are numbers.`
 
+/** The institution's own categories, when the client sent them. */
+function categoryNames(context) {
+  const list = Array.isArray(context?.categories) ? context.categories : []
+  return [...new Set(list.slice(0, 60).map((name) => String(name ?? '').trim().slice(0, 80)).filter(Boolean))]
+}
+
 /** At most this many views per request: each one costs tokens and latency. */
 export const MAX_IMAGES = 4
 
@@ -115,6 +131,10 @@ export function buildUserContent(context, dataUrls) {
       ? '\nThe inspector is creating a NEW asset type in the catalog. Give a concise generic English itemName as the default name, its concise Kiswahili translation in itemNameSw, and a useful fixed-asset category. The inspector will review and edit all suggestions before saving.'
       : ''
 
+  const categories = categoryNames(context)
+  const categoryInstruction =
+    categories.length > 0 ? `\nChoose "category" from exactly this list: ${categories.join('; ')}.` : ''
+
   const urls = Array.isArray(dataUrls) ? dataUrls : [dataUrls]
 
   // Several photographs are views of ONE item - the front, the back, the
@@ -130,7 +150,7 @@ export function buildUserContent(context, dataUrls) {
       type: 'text',
       text: `Asset type catalog for this exercise:\n${catalogText}\n\nLocation: ${
         where || 'unknown'
-      }.${expected}${catalogInstruction}${multi}\n\nIdentify the item in the photograph${
+      }.${expected}${catalogInstruction}${categoryInstruction}${multi}\n\nIdentify the item in the photograph${
         urls.length > 1 ? 's' : ''
       } and reply with the JSON object.`,
     },
@@ -228,32 +248,20 @@ export function parseJsonLoose(text) {
   }
 }
 
-export async function handleVisionIdentify(body) {
-  const apiKey = process.env.OPENAI_API_KEY
-  if (!apiKey) return { status: 503, payload: { error: 'vision-not-configured' } }
-
-  // `images` is the current shape; `image` is kept so an older client that
-  // has not picked up a new build still works.
-  const supplied = Array.isArray(body?.images) && body.images.length > 0 ? body.images : [body?.image]
-  const images = supplied
-    .map((i) => String(i || ''))
-    .filter(Boolean)
-    .slice(0, MAX_IMAGES)
-  if (images.length === 0) return { status: 400, payload: { error: 'missing-image' } }
-
-  const model = VISION_MODELS.includes(body?.model) ? body.model : defaultModel()
-  const contentType = String(body?.contentType || 'image/jpeg')
-  const dataUrls = images.map((i) => `data:${contentType};base64,${i}`)
+/**
+ * Asks OpenAI for one JSON object.
+ * Returns { data, model } or { failure: { status, payload } }, like askClaude.
+ */
+export async function askOpenAI({ system, content, model, maxTokens }) {
   const timeout = Number(process.env.OPENAI_TIMEOUT_MS || 45000)
-
   const request = {
     model,
-    max_tokens: 700,
+    max_tokens: maxTokens,
     temperature: 0.1,
     response_format: { type: 'json_object' },
     messages: [
-      { role: 'system', content: VISION_SYSTEM_PROMPT },
-      { role: 'user', content: buildUserContent(body?.context, dataUrls) },
+      { role: 'system', content: system },
+      { role: 'user', content },
     ],
   }
   const effort = reasoningEffort()
@@ -273,13 +281,13 @@ export async function handleVisionIdentify(body) {
     try {
       res = await fetch(`${baseUrl()}/chat/completions`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${process.env.OPENAI_API_KEY}` },
         signal: AbortSignal.timeout(timeout),
         body: JSON.stringify(request),
       })
     } catch (err) {
       const timedOut = err?.name === 'TimeoutError' || err?.name === 'AbortError'
-      return { status: 504, payload: { error: timedOut ? 'vision-timeout' : 'vision-unreachable' } }
+      return { failure: { status: 504, payload: { error: timedOut ? 'vision-timeout' : 'vision-unreachable' } } }
     }
 
     if (res.ok) {
@@ -296,7 +304,7 @@ export async function handleVisionIdentify(body) {
 
   if (!data) {
     console.error('[vision] upstream', lastStatus, lastDetail.slice(0, 300))
-    return { status: 502, payload: { error: 'vision-upstream', upstreamStatus: lastStatus } }
+    return { failure: { status: 502, payload: { error: 'vision-upstream', upstreamStatus: lastStatus } } }
   }
 
   let parsed
@@ -304,11 +312,68 @@ export async function handleVisionIdentify(body) {
     const content = data?.choices?.[0]?.message?.content
     parsed = typeof content === 'string' ? parseJsonLoose(content) : content
   } catch {
-    return { status: 502, payload: { error: 'vision-bad-response' } }
+    return { failure: { status: 502, payload: { error: 'vision-bad-response' } } }
   }
   if (!parsed || typeof parsed !== 'object') {
-    return { status: 502, payload: { error: 'vision-bad-response' } }
+    return { failure: { status: 502, payload: { error: 'vision-bad-response' } } }
   }
 
-  return { status: 200, payload: { model, images: images.length, result: normalizeVisionResult(parsed) } }
+  return { data: parsed, model }
+}
+
+function claudeSchema(categories) {
+  const properties = Object.fromEntries(STRING_FIELDS.map((key) => [key, { type: 'string' }]))
+  properties.condition = { type: 'string', enum: ['G', 'F', 'P', 'U'] }
+  if (categories.length > 0) properties.category = { type: 'string', enum: categories }
+  properties.quantity = { type: 'integer' }
+  properties.confidence = { type: 'number' }
+  return { type: 'object', additionalProperties: false, required: Object.keys(properties), properties }
+}
+
+const CLAUDE_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif']
+
+export async function handleVisionIdentify(body) {
+  const configured = visionStatus()
+  if (!configured.configured) return { status: 503, payload: { error: 'vision-not-configured' } }
+
+  // `images` is the current shape; `image` is kept so an older client that
+  // has not picked up a new build still works.
+  const supplied = Array.isArray(body?.images) && body.images.length > 0 ? body.images : [body?.image]
+  const images = supplied
+    .map((i) => String(i || ''))
+    .filter(Boolean)
+    .slice(0, MAX_IMAGES)
+  if (images.length === 0) return { status: 400, payload: { error: 'missing-image' } }
+
+  const model = configured.models.includes(body?.model) ? body.model : configured.model
+  const useClaude = claudeConfigured() && (CLAUDE_MODELS.includes(model) || !process.env.OPENAI_API_KEY)
+
+  let answer
+  if (useClaude) {
+    const mediaType = CLAUDE_IMAGE_TYPES.includes(body?.contentType) ? body.contentType : 'image/jpeg'
+    const [instructions] = buildUserContent(body?.context, images)
+    answer = await askClaude({
+      model,
+      system: VISION_SYSTEM_PROMPT,
+      content: [
+        ...images.map((data) => ({ type: 'image', source: { type: 'base64', media_type: mediaType, data } })),
+        instructions,
+      ],
+      schema: claudeSchema(categoryNames(body?.context)),
+    })
+  } else {
+    const contentType = String(body?.contentType || 'image/jpeg')
+    answer = await askOpenAI({
+      model,
+      system: VISION_SYSTEM_PROMPT,
+      content: buildUserContent(body?.context, images.map((i) => `data:${contentType};base64,${i}`)),
+      maxTokens: 700,
+    })
+  }
+  if (answer.failure) return answer.failure
+
+  return {
+    status: 200,
+    payload: { model: answer.model, images: images.length, result: normalizeVisionResult(answer.data) },
+  }
 }
