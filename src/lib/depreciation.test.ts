@@ -483,6 +483,29 @@ describe('costs by asset type', () => {
     expect(chair.costedTotal).toBe(2 * 9_361)
   })
 
+  it('places every photo in its room and costs only the rooms chosen', async () => {
+    const small = await entryOf(fx.chair, 3, fx.room)
+    const large = await entryOf(fx.chair, 2, fx.room2)
+    await db.entries.update(small.id, { photoIds: ['s1', 's2'] })
+    await db.entries.update(large.id, { photoIds: ['l1', 's1'] })
+
+    const chair = async () => (await costGroups(fx.exercise.id, () => 'Chair'))[0]
+    const { photos, photo } = await chair()
+    expect(photos[0].photoId).toBe(photo?.photoId)
+    expect(photos.map((item) => [item.photoId, item.room, item.count]).sort()).toEqual([['l1', 'P4', 2], ['s1', 'P3', 3], ['s2', 'P3', 3]])
+
+    const run = (originalCost: number, onlyMissing: boolean) =>
+      applyFinanceTemplate(fx.exercise.id, financeGroupKey(large), { ...template, originalCost }, { onlyMissing, entryIds: [large.id] }, fx.inspector.id)
+    expect(await run(50_000, true)).toBe(2)
+    expect((await chair()).places).toEqual([
+      { entryId: small.id, room: 'P3', floor: '1st Floor', count: 3, blank: 3 },
+      { entryId: large.id, room: 'P4', floor: '1st Floor', count: 2, blank: 0 },
+    ])
+    expect(await run(60_000, true)).toBe(0)
+    expect(await run(60_000, false)).toBe(2)
+    expect((await chair()).unitCosts).toEqual([60_000])
+  })
+
   it('leaves out deleted and absent items', async () => {
     const gone = await entryOf(fx.chair, 2)
     await db.entries.update(gone.id, { deleted: true })
