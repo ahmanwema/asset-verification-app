@@ -83,22 +83,22 @@ const FLOOR_PLAN: Array<[string, string, Array<[string, string]>]> = [
 
 /** [name, code, category, Swahili name] */
 const ASSET_CATALOG: Array<[string, string, string, string]> = [
-  ['Student Chair', 'SC', 'Furniture', 'Kiti cha Mwanafunzi'],
-  ['Student Table', 'ST', 'Furniture', 'Meza ya Mwanafunzi'],
-  ['Cabinet', 'CB', 'Furniture', 'Kabati'],
-  ['Dustbin', 'DB', 'Fittings', 'Pipa la Taka'],
-  ['White Board', 'WB', 'Teaching Equipment', 'Ubao Mweupe'],
-  ['Smart Board', 'SB', 'Teaching Equipment', 'Ubao Janja'],
-  ['Teacher Table', 'TT', 'Furniture', 'Meza ya Mwalimu'],
-  ['Teacher Chair', 'TC', 'Furniture', 'Kiti cha Mwalimu'],
-  ['Ceiling Fan', 'CF', 'Electrical', 'Feni ya Darini'],
-  ['Smart Board Movable', 'SM', 'Teaching Equipment', 'Ubao Janja Unaohamishika'],
-  ['TV Decoder', 'TD', 'Electrical', 'Kisimbuzi cha TV'],
-  ['Water Dispenser', 'WD', 'Appliance', 'Mashine ya Maji'],
-  ['Burner', 'BR', 'Lab Equipment', 'Kichomeo'],
-  ['Battery', 'BT', 'Power', 'Betri'],
-  ['Inverter', 'IV', 'Power', 'Inverta'],
-  ['Solar Light Panel', 'SP', 'Power', 'Paneli ya Sola'],
+  ['Student Chair', 'SC', 'Furniture and Fittings', 'Kiti cha Mwanafunzi'],
+  ['Student Table', 'ST', 'Furniture and Fittings', 'Meza ya Mwanafunzi'],
+  ['Cabinet', 'CB', 'Furniture and Fittings', 'Kabati'],
+  ['Dustbin', 'DB', 'Furniture and Fittings', 'Pipa la Taka'],
+  ['White Board', 'WB', 'Equipment', 'Ubao Mweupe'],
+  ['Smart Board', 'SB', 'Equipment', 'Ubao Janja'],
+  ['Teacher Table', 'TT', 'Furniture and Fittings', 'Meza ya Mwalimu'],
+  ['Teacher Chair', 'TC', 'Furniture and Fittings', 'Kiti cha Mwalimu'],
+  ['Ceiling Fan', 'CF', 'Equipment', 'Feni ya Darini'],
+  ['Smart Board Movable', 'SM', 'Equipment', 'Ubao Janja Unaohamishika'],
+  ['TV Decoder', 'TD', 'Equipment', 'Kisimbuzi cha TV'],
+  ['Water Dispenser', 'WD', 'Equipment', 'Mashine ya Maji'],
+  ['Burner', 'BR', 'Equipment', 'Kichomeo'],
+  ['Battery', 'BT', 'Equipment', 'Betri'],
+  ['Inverter', 'IV', 'Equipment', 'Inverta'],
+  ['Solar Light Panel', 'SP', 'Equipment', 'Paneli ya Sola'],
 ]
 
 const SEED_TEAM: Array<[string, string, 'admin' | 'inspector']> = [

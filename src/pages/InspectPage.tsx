@@ -89,7 +89,6 @@ export default function InspectPage() {
       )}
 
       <SectionTitle
-        action={<Link to="/movements" className="text-xs font-bold text-brand-700">{t('ev.title')} ›</Link>}
       >
         {selectedGroup
           ? groups.length === 1 ? t('room.pickFloor') : selectedGroup.name

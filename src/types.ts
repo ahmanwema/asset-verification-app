@@ -102,6 +102,8 @@ export interface AssetType {
   nameSw?: string
   code: string // e.g. SC
   category: string
+  /** Percent a year where this type differs from its category, such as a bus among cars. */
+  annualRate?: number
   /** Label format chosen for this type; unset follows the item's name. */
   labelSize?: LabelSize
   sortOrder: number
@@ -149,7 +151,7 @@ export interface Custodian {
   phone?: string
 }
 
-export type AssetEventKind = 'moved' | 'custodian' | 'condition' | 'disposed' | 'restored'
+export type AssetEventKind = 'registered' | 'moved' | 'custodian' | 'condition' | 'disposed' | 'restored'
 export type ConditionCause = 'wear' | 'damage' | 'fire' | 'repair' | 'other'
 export type DisposalMethod = 'sold' | 'donated' | 'burnt' | 'worn' | 'lost' | 'other'
 
@@ -224,7 +226,10 @@ export interface AssetFinancialRecord {
 export interface InspectionEntry {
   id: string
   exerciseId: string
+  /** Empty for a building, which stands in no room; see `blockId`. */
   roomId: string
+  /** Set only on a building. */
+  blockId?: string
   assetTypeId: string | null // null only for unlisted items
   quantity: number
   serialNumbers: string[]

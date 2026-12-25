@@ -3,19 +3,30 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../db/db'
 import { activeDisposals, byTime, custodyFrom } from '../lib/asset-events'
+import { financialRecordFor, fullyDepreciated } from '../lib/depreciation'
+import type { AssetEvent } from '../types'
 import { useSession } from '../state/session'
 import { assetName, useI18n, useT } from '../i18n'
 import AssetActionSheet, { RoomSelect, type AssetAction } from '../components/AssetActionSheet'
 import { EventRow, custodianText, describeEvent, type EventNames } from '../components/AssetTimeline'
 import { Button, Card, EmptyState, Field, Segmented, Select, TextInput, Toast } from '../components/ui'
 
-type View = 'assets' | 'events' | 'disposed'
+type View = 'assets' | 'events' | 'worth' | 'disposed'
+type Way = 'all' | 'sold' | 'donated' | 'written_off'
+
+const wayOf = (event: AssetEvent): Way =>
+  event.method === 'sold' || event.method === 'donated' ? event.method : 'written_off'
 
 /** A phone cannot scroll a whole register usefully; the search narrows it. */
 const SHOWN = 100
 
-/** Asset movement: pick assets to move, hand over or dispose, and see what happened. */
-export default function MovementsPage() {
+/**
+ * Two tabs over the same register. Movement: move assets, hand them over and
+ * see what happened. Disposal: take them off, and see which are written down
+ * to nothing or already gone.
+ */
+export default function MovementsPage({ section }: { section: 'movement' | 'disposal' }) {
+  const disposing = section === 'disposal'
   const t = useT()
   const { lang } = useI18n()
   const { exercise, inspector, canEdit, isAdmin } = useSession()
@@ -23,6 +34,7 @@ export default function MovementsPage() {
   const [view, setView] = useState<View>('assets')
   const [query, setQuery] = useState('')
   const [roomId, setRoomId] = useState(search.get('room') ?? '')
+  const [way, setWay] = useState<Way>('all')
   const [custody, setCustody] = useState<'all' | 'none'>('all')
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [action, setAction] = useState<AssetAction | null>(null)
@@ -30,13 +42,16 @@ export default function MovementsPage() {
 
   const data = useLiveQuery(async () => {
     if (!exercise) return undefined
-    const [entries, events, rooms, types, people] = await Promise.all([
+    const [entries, events, rooms, types, people, blocks] = await Promise.all([
       db.entries.where('exerciseId').equals(exercise.id).toArray(),
       db.assetEvents.where('exerciseId').equals(exercise.id).toArray(),
       db.rooms.where('exerciseId').equals(exercise.id).toArray(),
       db.assetTypes.toArray(),
       db.inspectors.toArray(),
+      db.blocks.where('exerciseId').equals(exercise.id).toArray(),
     ])
+    const asOf = exercise.reportingDate || exercise.date
+    const blockById = new Map(blocks.map((block) => [block.id, block.name]))
     const roomById = new Map(rooms.map((room) => [room.id, room.name]))
     const typeById = new Map(types.map((type) => [type.id, type]))
     const personById = new Map(people.map((person) => [person.id, person.name]))
@@ -51,7 +66,8 @@ export default function MovementsPage() {
           name,
           entryId: entry.id,
           roomId: entry.roomId,
-          room: roomById.get(entry.roomId) ?? '—',
+          room: roomById.get(entry.roomId) ?? blockById.get(entry.blockId ?? '') ?? '—',
+          worthless: fullyDepreciated(financialRecordFor(entry, tag), asOf),
           custodian: custodianText(custodians.of(tag, entry.roomId)),
         }))
       })
@@ -63,7 +79,7 @@ export default function MovementsPage() {
       roomById,
       personById,
     }
-  }, [exercise?.id, lang])
+  }, [exercise?.id, exercise?.reportingDate, exercise?.date, lang])
 
   const names: EventNames = useMemo(
     () => ({
@@ -80,10 +96,12 @@ export default function MovementsPage() {
   const assets = data.assets.filter(
     (asset) =>
       (!roomId || asset.roomId === roomId) &&
+      (view !== 'worth' || asset.worthless) &&
       (custody === 'all' || !asset.custodian) &&
       (!needle || `${asset.tag} ${asset.name} ${asset.room} ${asset.custodian}`.toLowerCase().includes(needle)),
   )
   const events = (view === 'disposed' ? data.disposed : data.events).filter((event) => {
+    if (view === 'disposed' && way !== 'all' && wayOf(event) !== way) return false
     if (roomId && ![event.roomId, event.fromRoomId, event.toRoomId].includes(roomId)) return false
     if (!needle) return true
     const { title, details } = describeEvent(event, t, names)
@@ -92,30 +110,55 @@ export default function MovementsPage() {
   // Only what is still on the list can be acted on: a filter or a sync may
   // have taken a chosen asset off it.
   const chosen = assets.filter((asset) => selected.has(asset.tag)).map((asset) => asset.tag)
+  const listing = view === 'assets' || view === 'worth'
+  // Taking an asset off the register is an administrator's decision.
+  const canPick = canEdit && (!disposing || isAdmin)
   const allChosen = assets.length > 0 && chosen.length === assets.length
 
   return (
     <div className="space-y-4 pb-28">
       <div>
-        <h1 className="text-lg font-bold text-slate-900">{t('ev.title')}</h1>
-        <p className="text-xs text-slate-500">{t('ev.subtitle')}</p>
+        <h1 className="text-lg font-bold text-slate-900">{t(disposing ? 'assets.disposal' : 'assets.movement')}</h1>
+        <p className="text-xs text-slate-500">{t(disposing ? 'ev.disposalSubtitle' : 'ev.subtitle')}</p>
       </div>
 
       <Segmented<View>
         value={view}
         onChange={setView}
-        options={[
-          { value: 'assets', label: t('ev.tab.assets') },
-          { value: 'events', label: t('ev.tab.events') },
-          { value: 'disposed', label: `${t('ev.tab.disposed')} (${data.disposed.length})` },
-        ]}
+        options={
+          disposing
+            ? [
+                { value: 'assets', label: t('ev.tab.inRegister') },
+                { value: 'worth', label: `${t('ev.tab.worth')} (${data.assets.filter((asset) => asset.worthless).length})` },
+                { value: 'disposed', label: `${t('ev.tab.disposed')} (${data.disposed.length})` },
+              ]
+            : [
+                { value: 'assets', label: t('ev.tab.assets') },
+                { value: 'events', label: t('ev.tab.events') },
+              ]
+        }
       />
+
+      {view === 'worth' && (
+        <p className="text-xs text-slate-600">{t('ev.worthHint', { date: exercise.reportingDate || exercise.date })}</p>
+      )}
+      {disposing && listing && !isAdmin && <p className="text-xs font-semibold text-amber-700">{t('ev.adminDisposes')}</p>}
 
       <Card className="space-y-3 p-4">
         <TextInput type="search" aria-label={t('common.search')} placeholder={t('ev.searchHint')} value={query} onChange={(event) => setQuery(event.target.value)} />
         <div className="grid grid-cols-2 gap-3">
           <RoomSelect exerciseId={exercise.id} value={roomId} onChange={setRoomId} blank={t('ev.allRooms')} label={t('common.room')} />
-          {view === 'assets' && (
+          {view === 'disposed' && (
+            <Field label={t('ev.howLeft')}>
+              <Select value={way} onChange={(event) => setWay(event.target.value as Way)}>
+                <option value="all">{t('ev.anyCustodian')}</option>
+                <option value="sold">{t('ev.way.sold')}</option>
+                <option value="donated">{t('ev.way.donated')}</option>
+                <option value="written_off">{t('ev.way.written_off')}</option>
+              </Select>
+            </Field>
+          )}
+          {view === 'assets' && !disposing && (
             <Field label={t('ev.custodian')}>
               <Select value={custody} onChange={(event) => setCustody(event.target.value as 'all' | 'none')}>
                 <option value="all">{t('ev.anyCustodian')}</option>
@@ -126,14 +169,14 @@ export default function MovementsPage() {
         </div>
       </Card>
 
-      {view === 'assets' ? (
+      {listing ? (
         assets.length === 0 ? (
-          <EmptyState title={t('common.noResults')} />
+          <EmptyState title={t(view === 'worth' ? 'ev.noWorth' : 'common.noResults')} />
         ) : (
           <>
             <div className="flex items-center justify-between text-xs">
               <span className="text-slate-500">{t('common.showingResults', { shown: Math.min(SHOWN, assets.length), total: assets.length })}</span>
-              {canEdit && (
+              {canPick && (
                 <button
                   type="button"
                   className="font-bold text-brand-700"
@@ -146,7 +189,7 @@ export default function MovementsPage() {
             <Card className="divide-y divide-slate-100 p-0">
               {assets.slice(0, SHOWN).map((asset) => (
                 <div key={asset.tag} className="flex items-center gap-3 px-4 py-3">
-                  {canEdit && (
+                  {canPick && (
                     <input
                       type="checkbox"
                       className="h-5 w-5 shrink-0 accent-brand-700"
@@ -194,16 +237,19 @@ export default function MovementsPage() {
         </Card>
       )}
 
-      {view === 'assets' && chosen.length > 0 && (
+      {listing && canPick && chosen.length > 0 && (
         <div className="fixed inset-x-0 bottom-[calc(4.5rem+var(--safe-bottom))] z-30 px-3">
           <div className="mx-auto max-w-lg rounded-2xl border border-slate-200 bg-white p-3 shadow-xl">
             <p className="mb-2 text-xs font-bold text-slate-600">{t('ev.selected', { n: chosen.length })}</p>
-            <div className="grid grid-cols-2 gap-2">
-              <Button className="px-2 text-sm" onClick={() => setAction('move')}>{t('ev.action.move')}</Button>
-              <Button className="px-2 text-sm" variant="secondary" onClick={() => setAction('custodian')}>{t('ev.action.custodian')}</Button>
-              <Button className="px-2 text-sm" variant="secondary" onClick={() => setAction('condition')}>{t('ev.action.condition')}</Button>
-              {isAdmin && <Button className="px-2 text-sm" variant="danger" onClick={() => setAction('dispose')}>{t('ev.action.dispose')}</Button>}
-            </div>
+            {disposing ? (
+              <Button full variant="danger" onClick={() => setAction('dispose')}>{t('ev.action.dispose')}</Button>
+            ) : (
+              <div className="grid grid-cols-3 gap-2">
+                <Button className="px-2 text-sm" onClick={() => setAction('move')}>{t('ev.action.move')}</Button>
+                <Button className="px-2 text-sm" variant="secondary" onClick={() => setAction('custodian')}>{t('ev.action.custodian')}</Button>
+                <Button className="px-2 text-sm" variant="secondary" onClick={() => setAction('condition')}>{t('ev.action.condition')}</Button>
+              </div>
+            )}
           </div>
         </div>
       )}

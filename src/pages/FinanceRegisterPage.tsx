@@ -22,13 +22,14 @@ export default function FinanceRegisterPage() {
 
   const data = useLiveQuery(async () => {
     if (!exercise) return undefined
-    const [liveEntries, rooms, floors, types, org, events] = await Promise.all([
+    const [liveEntries, rooms, floors, types, org, events, blocks] = await Promise.all([
       db.entries.where('exerciseId').equals(exercise.id).toArray(),
       db.rooms.where('exerciseId').equals(exercise.id).toArray(),
       db.floors.where('exerciseId').equals(exercise.id).toArray(),
       db.assetTypes.toArray(),
       db.organizations.get(exercise.orgId),
       db.assetEvents.where('exerciseId').equals(exercise.id).toArray(),
+      db.blocks.where('exerciseId').equals(exercise.id).toArray(),
     ])
     const asOf = exercise.reportingDate || exercise.date
     // Sold or lost since the reporting date: still in the accounts on that day.
@@ -56,7 +57,7 @@ export default function FinanceRegisterPage() {
             tag,
             name,
             serial: entry.serialNumbers[index] ?? entry.serialNumbers[0] ?? '',
-            room: room?.name ?? '',
+            room: room?.name ?? blocks.find((block) => block.id === entry.blockId)?.name ?? '',
             floor: floor?.name ?? '',
             record,
             result,
@@ -136,7 +137,7 @@ export default function FinanceRegisterPage() {
           {filtered.map((asset) => (
             <Link
               key={`${asset.entryId}|${asset.tag}`}
-              to={asset.disposed ? '/movements' : `/asset/${asset.entryId}/finance?tag=${encodeURIComponent(asset.tag)}`}
+              to={asset.disposed ? '/assets/disposal' : `/asset/${asset.entryId}/finance?tag=${encodeURIComponent(asset.tag)}`}
               className="flex items-center gap-3 px-4 py-3 active:bg-slate-50"
             >
               <div className="min-w-0 flex-1">

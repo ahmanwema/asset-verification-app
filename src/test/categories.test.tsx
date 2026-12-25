@@ -42,24 +42,25 @@ it('shows both services side by side and saves only what the admin accepts', asy
       const { provider, items } = JSON.parse(String(init?.body)) as { provider: string; items: Array<{ id: string; name: string }> }
       return reply({ results: items.map(({ id, name }) => ({
         id,
-        category: name === 'Burner' ? (provider === 'claude' ? 'Laboratory Equipment' : 'Kitchen & Catering Equipment') : 'Electrical Equipment',
+        category: name === 'Burner' ? (provider === 'claude' ? 'Office Equipment' : 'Equipment') : 'Equipment',
         confidence: provider === 'claude' ? 0.8 : 0.9,
       })) })
     }
     return reply({}, 401)
   }))
+  for (const type of await db.assetTypes.toArray()) await db.assetTypes.update(type.id, { category: 'Other' })
   await openAssetTypes()
   await setMeta('syncToken', 'test-token')
 
   const button = await screen.findByRole('button', { name: /Sort the unsorted/ })
   await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false))
   fireEvent.click(button)
-  fireEvent.click(await screen.findByRole('button', { name: /Claude: Laboratory Equipment/ }))
+  fireEvent.click(await screen.findByRole('button', { name: /Claude: Office Equipment/ }))
   const category = async () => (await db.assetTypes.toArray()).find((type) => type.name === 'Burner')?.category
-  expect(await category()).toBe('Lab Equipment')
+  expect(await category()).toBe('Other')
 
   fireEvent.click(screen.getByRole('button', { name: /^Save \d+ changes$/ }))
-  await waitFor(async () => expect(await category()).toBe('Laboratory Equipment'))
+  await waitFor(async () => expect(await category()).toBe('Office Equipment'))
 })
 
 it('prices a new cost at the approved rate of its category', async () => {
@@ -78,7 +79,7 @@ it('prices a new cost at the approved rate of its category', async () => {
   window.history.pushState({}, '', '/finance/types')
   window.dispatchEvent(new PopStateEvent('popstate'))
   fireEvent.click(await screen.findByRole('button', { name: /Fill in the cost/ }))
-  expect(await screen.findByText(/Furniture: 12.5% a year/)).toBeTruthy()
+  expect(await screen.findByText(/Furniture and Fittings: 12.5% a year/)).toBeTruthy()
   fireEvent.change(screen.getByLabelText('Acquisition date'), { target: { value: '2024-01-10' } })
   fireEvent.change(screen.getByLabelText('Cost per item (TZS)'), { target: { value: '120000' } })
   fireEvent.click(screen.getByRole('button', { name: /^Save for 1 tag/ }))
@@ -97,18 +98,18 @@ it('fills the category of a new asset type from its name, but never over a manua
   await setMeta('syncToken', 'test-token')
   const category = (await screen.findByLabelText('Category')) as HTMLSelectElement
   expect(category.tagName).toBe('SELECT')
-  expect(category.options.length).toBe(16)
+  expect(category.options.length).toBe(7)
 
   const name = screen.getByLabelText('English name (default)')
   fireEvent.change(name, { target: { value: 'Laptop' } })
   fireEvent.blur(name)
   await waitFor(() => expect(category.value).toBe('ICT Equipment'))
 
-  fireEvent.change(category, { target: { value: 'Furniture' } })
+  fireEvent.change(category, { target: { value: 'Furniture and Fittings' } })
   fireEvent.change(name, { target: { value: 'Laptop stand' } })
   fireEvent.blur(name)
   await new Promise((resolve) => setTimeout(resolve, 100))
-  expect(category.value).toBe('Furniture')
+  expect(category.value).toBe('Furniture and Fittings')
 })
 
 it('asks for a manual choice when the category could not be found', async () => {

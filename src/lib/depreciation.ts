@@ -126,6 +126,16 @@ export function calculateDepreciation(
 }
 
 /**
+ * True once the books have written an asset down to its residual value. It may
+ * well still be in use, so this is a prompt to look at it, not a disposal.
+ */
+export function fullyDepreciated(record: AssetFinancialRecord | undefined, asOfDate: string): boolean {
+  if (!record || record.originalCost <= record.residualValue) return false
+  const result = calculateDepreciation(record, asOfDate)
+  return result.complete && result.accumulatedDepreciation >= result.depreciableAmount - 0.5
+}
+
+/**
  * Carrying amount the rate alone would leave at the end of the useful life.
  * A reducing-balance rate rarely lands exactly on the residual value, and the
  * difference is written off in the final period — the editor says so before

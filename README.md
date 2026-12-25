@@ -149,10 +149,13 @@ not legible — return `""` instead, because a wrong serial corrupts the registe
 ### Categories and depreciation rates
 
 **Setup → Asset types** holds one list of asset categories, each with a
-depreciation method, an annual rate and a useful life. It starts from the
-Tanzanian income tax classes (37.5%, 25%, 12.5% reducing balance) as a
-suggestion; nothing uses a rate until an administrator saves the list. From then
-on the cost forms fill in the rate of the asset's category. Assets costed
+depreciation method, an annual rate and a useful life. There are six: Furniture
+and Fittings, Building, Motor Vehicles, ICT Equipment, Office Equipment and
+Equipment. A register still on the older, longer list is offered a one-tap merge.
+The rates start from the Tanzanian income tax classes (37.5%, 25%, 12.5% reducing
+balance, 5% straight line for buildings) as a suggestion; nothing uses a rate until an administrator saves the list. From then
+on the cost forms fill in the rate of the asset's category. An asset type can
+carry a rate of its own, such as a bus at 25% among vehicles at 37.5%. Assets costed
 earlier keep their figures until an administrator applies the new rates.
 
 **Sort asset types into categories with AI** sends the names of the asset types
@@ -192,9 +195,17 @@ so one much-edited item cannot slow every sync on a weak connection.
 Entries recorded before this existed keep working: the Dexie v3 migration gives
 them an empty log rather than inventing records for changes nobody wrote down.
 
-### Custodians, movement and asset history
+### Registration, movement and disposal
 
-**Asset movement** (from Inspect, a room, or Reports) lists every tagged asset with
+The **Assets** menu has three tabs. **Asset registration** adds an asset that arrives
+after the count (type, room, quantity, date, custodian, cost) and issues its tag. A
+building is registered whole, on its block: it is in no room's count and has no label.
+
+**Asset disposal** (admin) takes assets off the register as sold, donated or written
+off (worn out, burnt, lost). Its **Fully depreciated** list shows assets the books have
+written down to their residual value; they stay in the register until someone decides.
+
+**Asset movement** lists every tagged asset with
 its room and custodian. Choose one or many, then:
 
 - **Move to a room** — the asset leaves its card and joins the card of its kind in
@@ -203,8 +214,8 @@ its room and custodian. Choose one or many, then:
 - **Set custodian** — who answers for the asset. A room can have a custodian too,
   who answers for everything in it without one of its own.
 - **Wear, damage, repair** — what happened, and the condition it left the asset in.
-- **Dispose** (admin) — sold, given as charity, burnt, worn out or lost, with buyer,
-  amount and approval. The asset leaves its room's count and depreciation stops that
+- **Dispose** (admin, from the disposal tab or the asset's page) — with buyer, amount
+  and approval. The asset leaves its room's count and depreciation stops that
   day; an admin can reverse it.
 
 Each asset's page shows all of this as its history. Events live in their own table,

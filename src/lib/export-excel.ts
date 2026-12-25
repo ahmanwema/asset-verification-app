@@ -5,7 +5,7 @@ import { activeDisposals, byTime, custodyFrom, disposedAfter } from './asset-eve
 import { entryConditionCounts, itemConditions } from './queries'
 import type { AssetEvent, Condition, Custodian, DisposalMethod, InspectionEntry } from '../types'
 import { CONDITIONS } from '../types'
-import { calculateDepreciation, financialRecordFor } from './depreciation'
+import { calculateDepreciation, financialRecordFor, fullyDepreciated } from './depreciation'
 import type { AssetFinancialRecord } from '../types'
 
 const CONDITION_LABEL: Record<Condition, string> = {
@@ -30,10 +30,10 @@ function methodLabel(record: AssetFinancialRecord | undefined): string {
 const METHOD_OF_DISPOSAL: Record<DisposalMethod, string> = {
   sold: 'Sold',
   donated: 'Donated / charity',
-  burnt: 'Destroyed by fire',
-  worn: 'Worn out / scrapped',
-  lost: 'Lost or stolen',
-  other: 'Other',
+  burnt: 'Written off: destroyed by fire',
+  worn: 'Written off: worn out',
+  lost: 'Written off: lost or stolen',
+  other: 'Written off: other reason',
 }
 
 const CAUSE_LABEL = { wear: 'Worn', damage: 'Damaged', fire: 'Damaged by fire', repair: 'Repaired', other: 'Condition changed' }
@@ -43,6 +43,7 @@ function personLabel(custodian: Custodian | undefined): string {
 }
 
 function eventLabel(event: AssetEvent): string {
+  if (event.kind === 'registered') return 'Registered'
   if (event.kind === 'moved') return event.correction ? 'Location corrected' : 'Moved'
   if (event.kind === 'custodian') return event.custodian ? 'Custodian assigned' : 'Custodian ended'
   if (event.kind === 'condition') return CAUSE_LABEL[event.cause ?? 'other']
@@ -167,9 +168,16 @@ export async function buildReportBundle(
     }
   }
 
+  /** A building stands in no room, only on its own block. */
+  const placeOf = (entry: InspectionEntry) => {
+    const place = locationOf(entry.roomId)
+    const block = entry.blockId ? blockById.get(entry.blockId) : undefined
+    return block ? { ...place, blockName: block.name, blockCode: block.code, blockOrder: block.sortOrder } : place
+  }
+
   const sorted = [...entries].sort((a, b) => {
-    const la = locationOf(a.roomId)
-    const lb = locationOf(b.roomId)
+    const la = placeOf(a)
+    const lb = placeOf(b)
     if (la.blockOrder !== lb.blockOrder) return la.blockOrder - lb.blockOrder
     if (la.floorOrder !== lb.floorOrder) return la.floorOrder - lb.floorOrder
     if (la.roomOrder !== lb.roomOrder) return la.roomOrder - lb.roomOrder
@@ -186,7 +194,7 @@ export async function buildReportBundle(
   const register: Array<Record<string, string | number>> = []
   for (const e of sorted) {
     if (e.notPresent || e.quantity === 0) continue
-    const loc = locationOf(e.roomId)
+    const loc = placeOf(e)
     const at = typeById.get(e.assetTypeId ?? '')
     const perItem = itemConditions(e)
     const tags = e.tagNumbers.length > 0 ? e.tagNumbers : Array.from({ length: e.quantity }, () => '')
@@ -242,7 +250,7 @@ export async function buildReportBundle(
   ]
   for (const { entry: e, disposal } of held) {
     if (e.notPresent || e.quantity === 0) continue
-    const loc = locationOf(e.roomId)
+    const loc = placeOf(e)
     e.tagNumbers.forEach((tag, index) => {
       const detail = itemDetailFor(e, tag, index)
       const finance = financialRecordFor(e, tag)
@@ -272,6 +280,7 @@ export async function buildReportBundle(
         'Invoice / Reference': finance?.invoiceNumber ?? '',
         'Funding Source': finance?.fundingSource ?? '',
         Status: result.complete ? 'Complete' : 'Financial details missing',
+        'Fully Depreciated': fullyDepreciated(finance, asOfDate) ? 'Yes' : '',
         'Disposed On': disposal?.date ?? '',
         Notes: finance?.notes ?? '',
       })
@@ -342,7 +351,7 @@ export async function buildReportBundle(
   for (const e of sorted) {
     if (e.notPresent) continue
     const counts = entryConditionCounts(e)
-    const loc = locationOf(e.roomId)
+    const loc = placeOf(e)
     for (const c of CONDITIONS) {
       const n = counts[c] ?? 0
       if (n === 0 || c === 'G') continue
@@ -377,7 +386,7 @@ export async function buildReportBundle(
   // --- Variance report: expected-but-missing, plus unlisted finds ---------
   const variance: Array<Record<string, string | number>> = []
   for (const e of sorted) {
-    const loc = locationOf(e.roomId)
+    const loc = placeOf(e)
     if (e.notPresent) {
       variance.push({
         Type: 'Expected but not found',
@@ -446,7 +455,7 @@ export async function buildReportBundle(
   // --- Tag register -------------------------------------------------------
   const tags: Array<Record<string, string | number>> = []
   for (const e of sorted) {
-    const loc = locationOf(e.roomId)
+    const loc = placeOf(e)
     e.tagNumbers.forEach((tag, i) => {
       const detail = itemDetailFor(e, tag, i)
       tags.push({
@@ -469,7 +478,7 @@ export async function buildReportBundle(
   // --- Edit log: every field changed after an item was first recorded --------
   const editRows: Array<{ ts: number; row: Record<string, string | number> }> = []
   for (const e of sorted) {
-    const loc = locationOf(e.roomId)
+    const loc = placeOf(e)
     for (const h of e.editHistory ?? []) {
       editRows.push({
         ts: h.editedAt,

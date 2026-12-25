@@ -19,7 +19,9 @@ import { Button, Field, Select, Sheet, TextArea, TextInput } from './ui'
 export type AssetAction = 'move' | 'custodian' | 'condition' | 'dispose'
 
 const CAUSES: ConditionCause[] = ['wear', 'damage', 'fire', 'repair', 'other']
-const METHODS: DisposalMethod[] = ['sold', 'donated', 'burnt', 'worn', 'lost', 'other']
+type Way = 'sold' | 'donated' | 'written_off'
+const WAYS: Way[] = ['sold', 'donated', 'written_off']
+const REASONS: DisposalMethod[] = ['worn', 'burnt', 'lost', 'other']
 
 /** Rooms of an exercise with their block and floor, in walking order. */
 export function useRoomOptions(exerciseId: string) {
@@ -111,7 +113,8 @@ export default function AssetActionSheet({
   const [toRoomId, setToRoomId] = useState('')
   const [cause, setCause] = useState<ConditionCause>('wear')
   const [condition, setCondition] = useState<Condition>('P')
-  const [method, setMethod] = useState<DisposalMethod>('sold')
+  const [way, setWay] = useState<Way>('sold')
+  const [reason, setReason] = useState<DisposalMethod>('worn')
   const [proceeds, setProceeds] = useState('')
   const [recipient, setRecipient] = useState('')
   const [reference, setReference] = useState('')
@@ -159,14 +162,14 @@ export default function AssetActionSheet({
       return void run(() => moveAssets({ ...common, tags, toRoomId, custodian: person.name.trim() ? person : undefined }))
     }
     if (action === 'condition') return void run(() => recordCondition({ ...common, tags, cause, condition }))
-    const sold = method === 'sold'
+    const sold = way === 'sold'
     return void run(() =>
       disposeAssets({
         ...common,
         tags,
-        method,
+        method: way === 'written_off' ? reason : way,
         proceeds: sold ? Number(proceeds.replace(/[^\d.]/g, '')) : 0,
-        recipient: sold || method === 'donated' ? recipient : '',
+        recipient: sold || way === 'donated' ? recipient : '',
         reference,
       }),
     )
@@ -232,16 +235,23 @@ export default function AssetActionSheet({
         {action === 'dispose' && (
           <>
             <Field label={t('ev.howLeft')}>
-              <Select value={method} onChange={(event) => setMethod(event.target.value as DisposalMethod)}>
-                {METHODS.map((value) => <option key={value} value={value}>{t(`ev.method.${value}`)}</option>)}
+              <Select value={way} onChange={(event) => setWay(event.target.value as Way)}>
+                {WAYS.map((value) => <option key={value} value={value}>{t(`ev.way.${value}`)}</option>)}
               </Select>
             </Field>
-            {(method === 'sold' || method === 'donated') && (
-              <Field label={t(method === 'sold' ? 'ev.buyer' : 'ev.receiver')}>
+            {way === 'written_off' && (
+              <Field label={t('ev.whyWrittenOff')}>
+                <Select value={reason} onChange={(event) => setReason(event.target.value as DisposalMethod)}>
+                  {REASONS.map((value) => <option key={value} value={value}>{t(`ev.reason.${value as 'worn'}`)}</option>)}
+                </Select>
+              </Field>
+            )}
+            {(way === 'sold' || way === 'donated') && (
+              <Field label={t(way === 'sold' ? 'ev.buyer' : 'ev.receiver')}>
                 <TextInput value={recipient} onChange={(event) => setRecipient(event.target.value)} />
               </Field>
             )}
-            {method === 'sold' && (
+            {way === 'sold' && (
               <Field label={t('ev.proceeds')}>
                 <TextInput inputMode="decimal" value={proceeds} onChange={(event) => setProceeds(event.target.value)} />
               </Field>

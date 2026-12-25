@@ -10,7 +10,7 @@ import {
   residualAtEndOfLife,
   type FinanceTemplate,
 } from '../lib/depreciation'
-import { approvedPolicy, lifeYearsText } from '../lib/categories'
+import { policyForType, lifeYearsText } from '../lib/categories'
 import { useSession } from '../state/session'
 import { useT } from '../i18n'
 import { Button, Card, EmptyState, Field, Select, StatTile, TextArea, TextInput, Toast } from '../components/ui'
@@ -79,7 +79,7 @@ export default function FinanceBulkPage() {
     return {
       groups: [...groups.values()].sort((a, b) => b.missing - a.missing || b.total - a.total),
       fiscalYearEndMonth: org?.fiscalYearEndMonth ?? 12,
-      policyByType: new Map(types.map((type) => [type.id, approvedPolicy(org, type.category)])),
+      policyByType: new Map(types.map((type) => [type.id, policyForType(org, type)])),
     }
   }, [exercise?.id, exercise?.orgId, t])
 

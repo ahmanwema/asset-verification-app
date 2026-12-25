@@ -188,7 +188,8 @@ export async function collectLabels(opts: {
   const org = orgs.find((o) => o.id === exercise?.orgId)
 
   const inScope = entriesRaw.filter((e) => {
-    if (e.deleted || e.tagNumbers.length === 0) return false
+    // A building has a tag in the register but nowhere to stick a label.
+    if (e.deleted || e.tagNumbers.length === 0 || !e.roomId) return false
     if (opts.include && !opts.include(e)) return false
     if (opts.scope === 'room') return e.roomId === opts.roomId
     if (opts.scope === 'floor') return roomById.get(e.roomId)?.floorId === opts.floorId

@@ -9,15 +9,19 @@ import {
   locateAsset,
   moveAssets,
   recordCondition,
+  registerAssets,
+  registerBuilding,
   restoreAsset,
   setAssetCustodian,
   setRoomCustodian,
 } from './asset-events'
-import { saveFinancialRecords } from './depreciation'
+import { SUGGESTED_POLICIES } from './categories'
+import { calculateDepreciation, fullyDepreciated, saveFinancialRecords } from './depreciation'
 import { deleteEntry, moveEntriesToRoom, planRoomTagNames, retagRoomEntries, saveEntry } from './entries'
 import { buildReportBundle } from './export-excel'
 import { setLabelsPrinted } from './label-prints'
-import { itemConditions } from './queries'
+import { collectLabels } from './labels'
+import { itemConditions, loadFloorProgress } from './queries'
 import type { AssetType, InspectionEntry, Room } from '../types'
 
 let fx: Fixture
@@ -251,5 +255,71 @@ describe('disposing of assets', () => {
     expect(row['Gain / Loss (TZS)']).toBeCloseTo(90_000 - nbv, 1)
     expect(row).toMatchObject({ Method: 'Sold', 'Received By / Buyer': 'Mzee Ali' })
     expect(after.history).toHaveLength(1)
+  })
+})
+
+describe('registering', () => {
+  const approve = () =>
+    db.organizations.update(fx.org.id, { categoryPolicies: [...SUGGESTED_POLICIES, { category: 'Furniture', method: 'diminishing_balance', annualRate: 12.5, usefulLifeYears: 23 }] })
+
+  it('adds new assets to the card of their kind, numbered on, with cost and custodian', async () => {
+    const counted = await record(fx.chair, fx.room, 2)
+    await approve()
+    const { entryId, tags } = await registerAssets({
+      ...base(), assetTypeId: fx.chair.id, roomId: fx.room.id, quantity: 2, condition: 'F', custodian: { name: 'Asha' }, cost: 80_000,
+    })
+    expect(entryId).toBe(counted.id)
+    expect(tags).toEqual(['SC-1F-P3-003', 'SC-1F-P3-004'])
+    const [card] = await inRoom(fx.room)
+    expect(card).toMatchObject({ quantity: 4, tagNumbers: [...counted.tagNumbers, ...tags] })
+    expect(itemConditions(card)).toEqual(['G', 'G', 'F', 'F'])
+    expect(card.financialRecords?.map((row) => row.tagNumber)).toEqual(tags)
+    expect(card.financialRecords?.[0]).toMatchObject({ originalCost: 80_000, annualDepreciationRate: 12.5, acquisitionDate: '2026-11-20' })
+    expect(custodyFrom(await events()).own(tags[0])?.name).toBe('Asha')
+    expect(assetTimeline(tags[0], fx.room.id, await events()).map((item) => item.event.kind)).toEqual(['registered', 'custodian'])
+  })
+
+  it('refuses a bad quantity, a future date or a missing room, and writes nothing', async () => {
+    const item = { assetTypeId: fx.chair.id, roomId: fx.room.id, quantity: 1, condition: 'G' as const }
+    await expect(registerAssets({ ...base(), ...item, quantity: 0 })).rejects.toMatchObject({ code: 'bad-quantity' })
+    await expect(registerAssets({ ...base('2999-01-01'), ...item })).rejects.toMatchObject({ code: 'bad-date' })
+    await expect(registerAssets({ ...base(), ...item, roomId: 'none' })).rejects.toMatchObject({ code: 'room-not-found' })
+    expect(await db.entries.count()).toBe(0)
+    expect(await db.assetEvents.count()).toBe(0)
+  })
+
+  it('keeps a building whole: on its block, off the room lists and labels, and never moved', async () => {
+    await db.blocks.add({ id: 'bk', exerciseId: fx.exercise.id, name: 'Main Block', code: 'MB', sortOrder: 0, updatedAt: 1, syncStatus: 'pending' })
+    await approve()
+    const register = () => registerBuilding({ ...base(), orgId: fx.org.id, blockId: 'bk', condition: 'G', cost: 100_000_000 })
+    const { entryId, tags } = await register()
+    expect(tags).toEqual(['BLD-MB-001'])
+    expect((await register()).tags).toEqual(['BLD-MB-002'])
+    expect((await db.assetTypes.toArray()).filter((type) => type.category === 'Building')).toHaveLength(1)
+    const building = (await db.entries.get(entryId))!
+    expect(building).toMatchObject({ roomId: '', blockId: 'bk', quantity: 1 })
+    expect(calculateDepreciation(building.financialRecords![0], '2027-11-20').accumulatedDepreciation).toBeCloseTo(5_000_000, -5)
+
+    expect((await loadFloorProgress(fx.exercise.id))[0].rooms[0].total).toBe(2)
+    expect((await collectLabels({ exerciseId: fx.exercise.id, scope: 'exercise' })).labels).toHaveLength(0)
+    const bundle = await buildReportBundle(fx.exercise.id)
+    expect(JSON.stringify(bundle)).toContain('Main Block')
+
+    await expect(moveAssets({ ...base(), tags, toRoomId: fx.room.id })).rejects.toMatchObject({ code: 'building-stays' })
+    await disposeAssets({ ...base(), tags, method: 'sold', proceeds: 1 })
+    expect((await live()).flatMap((entry) => entry.tagNumbers)).toEqual(['BLD-MB-002'])
+    await restoreAsset({ ...base(), tag: tags[0] })
+    expect((await live()).find((entry) => entry.tagNumbers[0] === tags[0])).toMatchObject({ roomId: '', blockId: 'bk' })
+    // A restored building must not merge with the other one on the same block.
+    expect(await live()).toHaveLength(2)
+  })
+
+  it('knows when the books have written an asset down to its residual value', async () => {
+    const entry = await record(fx.chair, fx.room, 1)
+    await cost(entry, entry.tagNumbers[0])
+    const row = (await db.entries.get(entry.id))!.financialRecords![0]
+    expect(fullyDepreciated(row, '2032-01-01')).toBe(false)
+    expect(fullyDepreciated(row, '2033-02-01')).toBe(true)
+    expect(fullyDepreciated(undefined, '2033-02-01')).toBe(false)
   })
 })

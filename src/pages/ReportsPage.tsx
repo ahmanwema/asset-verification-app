@@ -90,10 +90,6 @@ export default function ReportsPage() {
         {busy === 'all' ? t('common.loading') : t('reports.exportAll')}
       </Button>
 
-      <Button variant="secondary" full onClick={() => navigate('/movements')}>
-        {t('ev.title')}
-      </Button>
-
       <Button variant="secondary" full onClick={() => navigate('/finance')}>
         {t('finance.manage')}
       </Button>

@@ -25,8 +25,8 @@ import {
   setVisionModel,
   type VisionAvailability,
 } from '../lib/vision'
-import { AI_ERRORS, CategoryOptions, CategoryRatesCard, ClassifyCard } from '../components/CategorySetup'
-import { categoryChoices } from '../lib/categories'
+import { AI_ERRORS, CategoryOptions, CategoryRatesCard, ClassifyCard, MergeCategoriesCard } from '../components/CategorySetup'
+import { BUILDING, categoryChoices } from '../lib/categories'
 import { classifyAssetTypes } from '../lib/classify'
 import { useSession } from '../state/session'
 import { useT } from '../i18n'
@@ -690,13 +690,15 @@ function AssetsTab({
   const { assetTypes, used, org } = data
   const choices = categoryChoices(org)
   const categoryNames = choices.map((choice) => choice.name)
+  // A type under Building leaves every room's checklist, so only a person puts one there.
+  const aiChoices = choices.filter((choice) => choice.name !== BUILDING)
 
   /** Fills the category from a typed name, unless one was chosen by hand. */
   async function suggestCategory() {
     const typed = name.trim()
     if (!typed || category !== 'Other') return
     setDetecting(true)
-    const outcome = await classifyAssetTypes([{ id: 'new', name: typed, nameSw, category: '' }], choices)
+    const outcome = await classifyAssetTypes([{ id: 'new', name: typed, nameSw, category: '' }], aiChoices)
     setDetecting(false)
     const suggestion = outcome.ok ? outcome.suggestions.get('new') : undefined
     if (suggestion) setCategory((current) => (current === 'Other' ? suggestion.category : current))
@@ -742,7 +744,7 @@ function AssetsTab({
     setPreviewUrl(URL.createObjectURL(file))
     try {
       const { blob } = await compressImage(file)
-      const outcome = await identifyPhoto(blob, { purpose: 'catalog', categories: categoryNames })
+      const outcome = await identifyPhoto(blob, { purpose: 'catalog', categories: aiChoices.map((choice) => choice.name) })
       if (!outcome.ok) {
         flash(t(AI_ERRORS[outcome.error] ?? 'ai.failed'))
         return
@@ -944,6 +946,7 @@ function AssetsTab({
         </Card>
       )}
 
+      {canEdit && orgId && <MergeCategoriesCard orgId={orgId} assetTypes={assetTypes} flash={flash} />}
       {canEdit && <ClassifyCard org={org} assetTypes={assetTypes} flash={flash} />}
       {org && (
         <CategoryRatesCard org={org} assetTypes={assetTypes} exerciseId={exerciseId} actorId={actorId} canEdit={canEdit} flash={flash} />

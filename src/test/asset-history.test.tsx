@@ -72,7 +72,7 @@ it('moves an asset with a new custodian, then disposes of it, from its own page'
 }, 10_000)
 
 it('names one custodian for several chosen assets', async () => {
-  await open('/movements')
+  await open('/movements') // the address before the Assets menu
   fireEvent.click(await screen.findByRole('button', { name: 'Select all 2' }))
   fireEvent.click(await screen.findByRole('button', { name: 'Set custodian' }))
   const dialog = await screen.findByRole('dialog')
@@ -80,4 +80,27 @@ it('names one custodian for several chosen assets', async () => {
   fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
   await waitFor(() => expect(screen.getAllByText('Asha')).toHaveLength(2))
   expect(await db.assetEvents.count()).toBe(2)
+}, 10_000)
+
+it('registers an asset from the Assets menu, then writes it off with a reason', async () => {
+  await open('/inspect')
+  fireEvent.click(await screen.findByRole('link', { name: 'Assets' }))
+  await screen.findByRole('option', { name: /Student Table/ })
+  const table = (await db.assetTypes.toArray()).find((type) => type.name === 'Student Table')!
+  const p4 = (await db.rooms.toArray()).find((room) => room.name === 'P4')!
+  await screen.findByRole('option', { name: 'P4' })
+  fireEvent.change(screen.getByLabelText(/Asset type/i, { selector: 'select' }), { target: { value: table.id } })
+  fireEvent.change(screen.getByLabelText('Room'), { target: { value: p4.id } })
+  fireEvent.click(screen.getByRole('button', { name: 'Register' }))
+  expect(await screen.findByText('1 assets registered')).toBeTruthy()
+
+  fireEvent.click(screen.getByRole('link', { name: 'Asset disposal' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Select all 3' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Dispose' }))
+  const dialog = await screen.findByRole('dialog')
+  fireEvent.change(within(dialog).getByLabelText('How it left'), { target: { value: 'written_off' } })
+  fireEvent.change(within(dialog).getByLabelText('Reason'), { target: { value: 'burnt' } })
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+  expect(await screen.findByRole('button', { name: 'Disposed (3)' })).toBeTruthy()
+  expect((await db.assetEvents.toArray()).filter((event) => event.method === 'burnt')).toHaveLength(3)
 }, 10_000)

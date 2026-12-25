@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../db/db'
-import { approvedPolicy, lifeYearsText } from '../lib/categories'
+import { policyForType, lifeYearsText } from '../lib/categories'
 import { calculateDepreciation, financialRecordComplete, financialRecordFor, residualAtEndOfLife, saveFinancialRecords } from '../lib/depreciation'
 import { useSession } from '../state/session'
 import { useT } from '../i18n'
@@ -70,7 +70,7 @@ export default function AssetFinancePage() {
   useEffect(() => {
     if (!data || !tag || loadedKey === `${entryId}|${tag}`) return
     // An asset without figures yet starts from its category's approved rate.
-    const policy = saved ? undefined : approvedPolicy(data.org, data.type?.category)
+    const policy = saved ? undefined : policyForType(data.org, data.type)
     setAcquisitionDate(saved?.acquisitionDate ?? '')
     setAvailableDate(saved?.availableForUseDate ?? '')
     setCost(saved ? String(saved.originalCost) : '')
