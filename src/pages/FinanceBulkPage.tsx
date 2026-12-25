@@ -10,6 +10,7 @@ import {
   residualAtEndOfLife,
   type FinanceTemplate,
 } from '../lib/depreciation'
+import { approvedPolicy, lifeYearsText } from '../lib/categories'
 import { useSession } from '../state/session'
 import { useT } from '../i18n'
 import { Button, Card, EmptyState, Field, Select, StatTile, TextArea, TextInput, Toast } from '../components/ui'
@@ -78,8 +79,19 @@ export default function FinanceBulkPage() {
     return {
       groups: [...groups.values()].sort((a, b) => b.missing - a.missing || b.total - a.total),
       fiscalYearEndMonth: org?.fiscalYearEndMonth ?? 12,
+      policyByType: new Map(types.map((type) => [type.id, approvedPolicy(org, type.category)])),
     }
   }, [exercise?.id, exercise?.orgId, t])
+
+  /** Choosing a type brings its category's approved rate with it. */
+  function chooseType(key: string) {
+    setGroupKey(key)
+    const policy = data?.policyByType.get(key)
+    if (!policy) return
+    setMethod(policy.method)
+    setAnnualRate(String(policy.annualRate))
+    setUsefulYears(lifeYearsText(policy))
+  }
 
   const group = data?.groups.find((item) => item.key === groupKey)
   const targetCount = group ? (scope === 'missing' ? group.missing : group.total) : 0
@@ -168,7 +180,7 @@ export default function FinanceBulkPage() {
 
       <Card className="space-y-4 p-4">
         <Field label={t('finance.bulkType')}>
-          <Select value={groupKey} onChange={(e) => setGroupKey(e.target.value)} disabled={!isAdmin}>
+          <Select value={groupKey} onChange={(e) => chooseType(e.target.value)} disabled={!isAdmin}>
             <option value="">{t('finance.bulkSelectType')}</option>
             {(data?.groups ?? []).map((item) => (
               <option key={item.key} value={item.key}>

@@ -3,13 +3,14 @@ import { Link } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../db/db'
 import { applyFinanceTemplate, costGroups, financeGroupKey, type CostGroup, type GroupPhoto } from '../lib/depreciation'
+import { approvedPolicy, lifeYearsText, rateFields } from '../lib/categories'
 import { collectLabels, labelCellHtml, labelCss, labelOrgName, labelQr, type LabelData } from '../lib/labels'
 import { LABEL_SIZES } from '../lib/label-size'
 import { photoBlob } from '../lib/photos'
 import { ensurePhoto } from '../lib/sync'
 import { useSession } from '../state/session'
 import { useT } from '../i18n'
-import type { LabelSize } from '../types'
+import type { CategoryPolicy, LabelSize } from '../types'
 import { Button, Card, EmptyState, Field, Select, StatTile, TextArea, TextInput, Toast } from '../components/ui'
 
 type PhotoFilter = 'all' | 'with' | 'without'
@@ -92,6 +93,13 @@ export default function CostTypesPage() {
     )
   }, [exercise?.id, t])
 
+  /** Approved depreciation rate per asset type id. */
+  const policyByType = useLiveQuery(async () => {
+    if (!exercise) return undefined
+    const [org, types] = await Promise.all([db.organizations.get(exercise.orgId), db.assetTypes.toArray()])
+    return new Map(types.map((type) => [type.id, approvedPolicy(org, type.category)]))
+  }, [exercise?.orgId])
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
     return (groups ?? []).filter((group) => {
@@ -171,6 +179,7 @@ export default function CostTypesPage() {
               key={group.key}
               index={index + 1}
               group={group}
+              policy={policyByType?.get(group.key)}
               exerciseId={exercise.id}
               // Whoever finds the price fills it in: the bursar on an
               // inspector account as much as the team that took the photos.
@@ -195,6 +204,7 @@ export default function CostTypesPage() {
 function CostTypeRow({
   index,
   group,
+  policy,
   exerciseId,
   canFill,
   canChange,
@@ -203,6 +213,7 @@ function CostTypeRow({
 }: {
   index: number
   group: CostGroup
+  policy?: CategoryPolicy
   exerciseId: string
   canFill: boolean
   canChange: boolean
@@ -241,11 +252,17 @@ function CostTypeRow({
     storeDraft(exerciseId, group.key, next)
   }
 
+  // The category's life stands in until someone types another.
+  const categoryYears = policy && !editing ? lifeYearsText(policy) : ''
+  const years = numeric(draft.usefulYears.trim() || categoryYears)
+
   async function save() {
-    if (!draft.acquisitionDate || draft.cost.trim() === '' || numeric(draft.cost) < 0 || numeric(draft.usefulYears) <= 0) {
+    if (!draft.acquisitionDate || draft.cost.trim() === '' || numeric(draft.cost) < 0 || years <= 0) {
       setError(t('costTypes.requiredError'))
       return
     }
+    // A correction keeps the method the figures were saved under.
+    const kept = editing ? group.sampleRecord : policy ? rateFields(policy) : undefined
     setBusy(true)
     setError('')
     try {
@@ -257,9 +274,9 @@ function CostTypeRow({
           availableForUseDate: draft.acquisitionDate,
           originalCost: numeric(draft.cost),
           residualValue: 0,
-          usefulLifeMonths: Math.round(numeric(draft.usefulYears) * 12),
-          depreciationMethod: 'straight_line',
-          annualDepreciationRate: 0,
+          usefulLifeMonths: Math.round(years * 12),
+          depreciationMethod: kept?.depreciationMethod ?? 'straight_line',
+          annualDepreciationRate: kept?.annualDepreciationRate ?? 0,
           openingAccumulatedDepreciation: 0,
           openingBalanceDate: '',
           supplier: draft.supplier.trim(),
@@ -354,7 +371,7 @@ function CostTypeRow({
               <TextInput type="number" min="0" step="1" inputMode="decimal" value={draft.cost} onChange={(e) => update('cost', e.target.value)} />
             </Field>
             <Field label={t('finance.usefulLife')}>
-              <TextInput type="number" min="0.5" step="0.5" value={draft.usefulYears} onChange={(e) => update('usefulYears', e.target.value)} />
+              <TextInput type="number" min="0.5" step="0.5" value={draft.usefulYears} placeholder={categoryYears} onChange={(e) => update('usefulYears', e.target.value)} />
             </Field>
             <Field label={t('costTypes.supplier')}>
               <TextInput value={draft.supplier} onChange={(e) => update('supplier', e.target.value)} />
@@ -366,6 +383,11 @@ function CostTypeRow({
               <TextArea rows={1} value={draft.notes} onChange={(e) => update('notes', e.target.value)} />
             </Field>
           </div>
+          {policy && !editing && (
+            <p className="text-xs font-semibold text-brand-800">
+              {t('cat.usesRate', { category: policy.category, rate: policy.annualRate, method: t(policy.method === 'straight_line' ? 'finance.straightLine' : 'finance.diminishingBalance') })}
+            </p>
+          )}
           {draft.cost.trim() !== '' && (
             <p className="text-xs font-semibold text-slate-600">{t('finance.bulkTotal', { n: targetCount, amount: money(total) })}</p>
           )}

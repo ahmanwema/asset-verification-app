@@ -45,6 +45,7 @@ beforeAll(async () => {
       // Pin recognition off whatever the developer has in their own .env:
       // an already-set variable wins over the file, empty string included.
       OPENAI_API_KEY: '',
+      ANTHROPIC_API_KEY: '',
     },
     stdio: 'ignore',
   })

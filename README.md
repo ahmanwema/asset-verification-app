@@ -146,6 +146,27 @@ the phones. It pins the JSON contract, the Good/Fair/Poor/Unserviceable rubric,
 and one firm instruction: never invent a serial number, brand or model that is
 not legible — return `""` instead, because a wrong serial corrupts the register.
 
+### Categories and depreciation rates
+
+**Setup → Asset types** holds one list of asset categories, each with a
+depreciation method, an annual rate and a useful life. It starts from the
+Tanzanian income tax classes (37.5%, 25%, 12.5% reducing balance) as a
+suggestion; nothing uses a rate until an administrator saves the list. From then
+on the cost forms fill in the rate of the asset's category. Assets costed
+earlier keep their figures until an administrator applies the new rates.
+
+**Sort asset types into categories with AI** sends the names of the asset types
+(no photos, no costs) to every service that has a key on the server:
+
+```bash
+OPENAI_API_KEY=sk-...
+ANTHROPIC_API_KEY=sk-ant-...
+```
+
+With both set, the two answers appear side by side with disagreements first, and
+each run is billed by both. An administrator reviews the list before anything is
+saved. Photos go to OpenAI by default; **Setup → Data** can pick a Claude model.
+
 ### Edit history
 
 Every field change to an item that was **already saved** is logged on the entry
@@ -367,6 +388,7 @@ The static build goes to Vercel's CDN and `api/` becomes serverless functions.
    |---|---|---|
    | `POSTGRES_URL` | yes | Vercel sets this when you attach a database. Use the **pooled** string. |
    | `ADMIN_EMAIL` / `ADMIN_PASSWORD` | yes | The first account. Set a real password — the default is public. |
+   | `ANTHROPIC_API_KEY` | optional | Claude, for category sorting and photos. |
    | `OPENAI_API_KEY` | optional | Without it everything works except photo recognition. |
 
 3. **Create the schema.** The functions do it themselves on a cold start, but

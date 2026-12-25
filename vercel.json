@@ -5,6 +5,7 @@
   "outputDirectory": "dist",
   "functions": {
     "api/vision/identify.js": { "maxDuration": 60 },
+    "api/classify.js": { "maxDuration": 60 },
     "api/sync.js": { "maxDuration": 30 },
     "api/photos/[id].js": { "maxDuration": 30 }
   },

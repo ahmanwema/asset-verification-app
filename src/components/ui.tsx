@@ -88,7 +88,7 @@ export function TextArea(props: TextareaHTMLAttributes<HTMLTextAreaElement>) {
 
 export function Select(props: SelectHTMLAttributes<HTMLSelectElement>) {
   const { className = '', ...rest } = props
-  return <select className={`field-input appearance-none bg-white pr-8 ${className}`} {...rest} />
+  return <select className={`field-input select-arrow appearance-none bg-white pr-8 ${className}`} {...rest} />
 }
 
 export function EmptyState({ title, hint, action }: { title: string; hint?: string; action?: ReactNode }) {

@@ -9,6 +9,15 @@ export type DepreciationMethod = 'diminishing_balance' | 'straight_line'
 
 export const CONDITIONS: Condition[] = ['G', 'F', 'P', 'U']
 
+/** How one asset category is depreciated, as approved by the institution. */
+export interface CategoryPolicy {
+  category: string
+  method: DepreciationMethod
+  /** Percent a year, under either method. */
+  annualRate: number
+  usefulLifeYears: number
+}
+
 export interface Organization {
   id: string
   name: string
@@ -19,6 +28,8 @@ export interface Organization {
    * the setting existed, which the readers treat as December.
    */
   fiscalYearEndMonth?: number
+  /** Asset categories and their rates; absent until an administrator saves them. */
+  categoryPolicies?: CategoryPolicy[]
   updatedAt: number
   syncStatus: SyncStatus
 }

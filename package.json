@@ -15,11 +15,13 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "server": "node server/index.js",
+    "server:hosted": "node scripts/serve-hosted.mjs",
     "db:init": "node scripts/db-init.mjs",
     "start": "npm run build && node server/index.js",
     "icons": "node scripts/make-icons.mjs"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.25.0",
     "dexie": "^4.0.10",
     "dexie-react-hooks": "^1.1.7",
     "pg": "^8.13.1",

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../db/db'
+import { approvedPolicy, lifeYearsText } from '../lib/categories'
 import { calculateDepreciation, financialRecordComplete, financialRecordFor, residualAtEndOfLife, saveFinancialRecords } from '../lib/depreciation'
 import { useSession } from '../state/session'
 import { useT } from '../i18n'
@@ -68,13 +69,15 @@ export default function AssetFinancePage() {
 
   useEffect(() => {
     if (!data || !tag || loadedKey === `${entryId}|${tag}`) return
+    // An asset without figures yet starts from its category's approved rate.
+    const policy = saved ? undefined : approvedPolicy(data.org, data.type?.category)
     setAcquisitionDate(saved?.acquisitionDate ?? '')
     setAvailableDate(saved?.availableForUseDate ?? '')
     setCost(saved ? String(saved.originalCost) : '')
     setResidual(saved ? String(saved.residualValue) : '0')
-    setUsefulYears(saved?.usefulLifeMonths ? String(saved.usefulLifeMonths / 12) : '')
-    setMethod(saved?.depreciationMethod ?? 'diminishing_balance')
-    setAnnualRate(saved?.annualDepreciationRate ? String(saved.annualDepreciationRate) : '')
+    setUsefulYears(saved?.usefulLifeMonths ? String(saved.usefulLifeMonths / 12) : policy ? lifeYearsText(policy) : '')
+    setMethod(saved?.depreciationMethod ?? policy?.method ?? 'diminishing_balance')
+    setAnnualRate(saved?.annualDepreciationRate ? String(saved.annualDepreciationRate) : policy ? String(policy.annualRate) : '')
     setOpeningDepreciation(saved ? String(saved.openingAccumulatedDepreciation) : '0')
     setOpeningDate(saved?.openingBalanceDate ?? '')
     setSupplier(saved?.supplier ?? '')
