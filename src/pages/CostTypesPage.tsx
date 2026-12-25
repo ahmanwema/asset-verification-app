@@ -1,13 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../db/db'
-import { applyFinanceTemplate, costGroups, financeGroupKey, type CostGroup, type GroupPhoto } from '../lib/depreciation'
+import { applyFinanceTemplate, costGroups, financeGroupKey, type CostGroup } from '../lib/depreciation'
 import { policyForType, lifeYearsText, rateFields } from '../lib/categories'
 import { collectLabels, labelCellHtml, labelCss, labelOrgName, labelQr, type LabelData } from '../lib/labels'
 import { LABEL_SIZES } from '../lib/label-size'
-import { photoBlob } from '../lib/photos'
-import { ensurePhoto } from '../lib/sync'
+import { PhotoThumb, PhotoViewer } from '../components/AssetPhotos'
 import { useSession } from '../state/session'
 import { useT } from '../i18n'
 import type { CategoryPolicy, LabelSize } from '../types'
@@ -242,6 +241,7 @@ function CostTypeRow({
     }
     setOpen(!open)
   }
+  const [viewing, setViewing] = useState<number | null>(null)
   const [labelsOpen, setLabelsOpen] = useState(false)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -316,7 +316,8 @@ function CostTypeRow({
   return (
     <Card className="overflow-hidden p-0">
       <div className="flex gap-3 p-3">
-        <GroupPhotoThumb photo={group.photo} alt={group.name} />
+        <PhotoThumb photo={group.photo} alt={group.name} className="h-24 w-24 sm:h-32 sm:w-32" onOpen={() => setViewing(0)} />
+        <PhotoViewer photos={group.photos} alt={group.name} start={viewing} onClose={() => setViewing(null)} />
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs font-bold text-slate-400">{index}.</span>
@@ -326,7 +327,11 @@ function CostTypeRow({
           </div>
           <div className="flex flex-wrap gap-1">
             <span className={`chip ${chip.tone}`}>{chip.text}</span>
-            {group.photoCount > 1 && <span className="chip bg-slate-100 text-slate-600">{t('costTypes.photos', { n: group.photoCount })}</span>}
+            {group.photoCount > 1 && (
+              <button type="button" onClick={() => setViewing(0)} className="chip bg-slate-100 text-slate-600 underline-offset-2 hover:underline">
+                {t('costTypes.photos', { n: group.photoCount })}
+              </button>
+            )}
           </div>
           {costed > 0 && (
             <div className="rounded-lg bg-emerald-50/60 px-2 py-1 text-xs text-slate-700">
@@ -484,70 +489,5 @@ function LabelPreview({ label, orgName, verifiedOn }: { label: LabelData; orgNam
       style={{ zoom: label.size === 'cable' ? 1.15 : 1.4 }}
       dangerouslySetInnerHTML={{ __html: qr ? labelCellHtml(label, orgName, verifiedOn, qr) : '<div class="av-label"></div>' }}
     />
-  )
-}
-
-/**
- * The type's photo, fetched from the server only once its row scrolls into
- * view: a long list would otherwise pull hundreds of images up front.
- */
-function GroupPhotoThumb({ photo, alt }: { photo?: GroupPhoto; alt: string }) {
-  const t = useT()
-  const ref = useRef<HTMLDivElement>(null)
-  const [visible, setVisible] = useState(false)
-  const [failed, setFailed] = useState(false)
-
-  useEffect(() => {
-    if (!photo) return
-    const node = ref.current
-    if (!node || typeof IntersectionObserver === 'undefined') {
-      setVisible(true)
-      return
-    }
-    const observer = new IntersectionObserver((items) => {
-      if (items.some((item) => item.isIntersecting)) {
-        setVisible(true)
-        observer.disconnect()
-      }
-    }, { rootMargin: '300px' })
-    observer.observe(node)
-    return () => observer.disconnect()
-  }, [photo])
-
-  const stored = useLiveQuery(async () => (photo ? (await db.photos.get(photo.photoId)) ?? null : null), [photo?.photoId])
-
-  useEffect(() => {
-    if (!photo || !visible || stored !== null) return
-    let cancelled = false
-    setFailed(false)
-    void ensurePhoto(photo.photoId, photo.entryId).then((ok) => {
-      if (!cancelled && !ok) setFailed(true)
-    })
-    return () => { cancelled = true }
-  }, [photo, visible, stored])
-
-  const url = useMemo(() => (stored ? URL.createObjectURL(photoBlob(stored)) : null), [stored])
-  useEffect(() => () => { if (url) URL.revokeObjectURL(url) }, [url])
-
-  const box = 'flex h-24 w-24 shrink-0 items-center justify-center overflow-hidden rounded-xl sm:h-32 sm:w-32'
-  if (!photo) {
-    return (
-      <div className={`${box} border-2 border-dashed border-slate-200 bg-slate-50 p-2 text-center text-[11px] font-semibold text-slate-400`}>
-        {t('costTypes.noPhotoTaken')}
-      </div>
-    )
-  }
-  return (
-    <div ref={ref} className={`${box} bg-slate-100`}>
-      {url ? (
-        <a href={url} target="_blank" rel="noreferrer" className="h-full w-full">
-          <img src={url} alt={alt} className="h-full w-full object-contain" />
-        </a>
-      ) : (
-        <span className="p-2 text-center text-[11px] text-slate-400">
-          {failed ? t('costTypes.photoUnavailable') : t('common.loading')}
-        </span>
-      )}
-    </div>
   )
 }

@@ -1390,11 +1390,10 @@ describe('bulk costing', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Enter costs & depreciation details' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Cost a whole asset type' }))
 
-    // The type list is built from a live query, so wait for the option to
+    // The type list is built from a live query, so wait for the type to
     // arrive before choosing it.
-    const typeSelect = await screen.findByLabelText('Asset type')
-    await screen.findByRole('option', { name: /5\/5/ })
-    fireEvent.change(typeSelect, { target: { value: assetType.id } })
+    fireEvent.click(await screen.findByRole('button', { name: /Choose an asset type/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /5 of 5 without a cost/ }))
     fireEvent.change(await screen.findByLabelText('Acquisition date'), { target: { value: '2024-01-01' } })
     fireEvent.change(screen.getByLabelText('Cost per item (TZS)'), { target: { value: '80000' } })
     fireEvent.change(screen.getByLabelText('Useful life (years)'), { target: { value: '5' } })

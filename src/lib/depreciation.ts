@@ -260,6 +260,24 @@ export interface GroupPhoto {
   entryId: string
 }
 
+/** Where some of a type's tags stand: one entry, which is one room's card. */
+export interface CostPlace {
+  entryId: string
+  room: string
+  floor: string
+  count: number
+  /** Tags with no financial record at all, which is what a bulk run fills. */
+  blank: number
+}
+
+/** A photo with the place it was taken in. */
+export interface PlacedPhoto extends GroupPhoto {
+  room: string
+  floor: string
+  /** How many of the type stand there. */
+  count: number
+}
+
 /** One asset type, how much of it is costed, and the photo that shows it. */
 export interface CostGroup {
   key: string
@@ -276,6 +294,9 @@ export interface CostGroup {
   /** Best photo to show for the type; undefined when nobody photographed it. */
   photo?: GroupPhoto
   photoCount: number
+  /** Every photo of the type, the best one first, then room by room. */
+  photos: PlacedPhoto[]
+  places: CostPlace[]
   /** Sum of the original cost of the complete records. */
   costedTotal: number
   /** Distinct cost per item among complete records, lowest first. */
@@ -310,7 +331,8 @@ export async function costGroups(
   interface Working extends CostGroup {
     roomCounts: Map<string, { name: string; floor: string; count: number }>
     brandSet: Set<string>
-    photoIds: Set<string>
+    photoIds: Map<string, string>
+    placeByEntry: Map<string, CostPlace>
     photoRank: number
     costSet: Set<number>
     supplierSet: Set<string>
@@ -332,6 +354,8 @@ export async function costGroups(
         sampleEntryId: '',
         sampleTag: '',
         photoCount: 0,
+        photos: [],
+        places: [],
         costedTotal: 0,
         unitCosts: [],
         suppliers: [],
@@ -339,7 +363,8 @@ export async function costGroups(
         acquisitionDates: [],
         roomCounts: new Map(),
         brandSet: new Set(),
-        photoIds: new Set(),
+        photoIds: new Map(),
+        placeByEntry: new Map(),
         photoRank: Number.POSITIVE_INFINITY,
         costSet: new Set(),
         supplierSet: new Set(),
@@ -355,7 +380,9 @@ export async function costGroups(
     const sharedPhotos = detail?.representativePhotoIds ?? []
     // Any photo on the entry shows what the type looks like, even one the
     // asset card keeps to a single tag.
-    for (const id of [...entry.photoIds, ...ownPhotos, ...sharedPhotos]) group.photoIds.add(id)
+    for (const id of [...entry.photoIds, ...ownPhotos, ...sharedPhotos]) {
+      if (!group.photoIds.has(id)) group.photoIds.set(id, entry.id)
+    }
 
     // Lower rank wins: own photo of a missing tag, shared photo of a missing
     // tag, then the same for tags already costed.
@@ -396,12 +423,17 @@ export async function costGroups(
     const counted = group.roomCounts.get(roomKey) ?? { name: room?.name ?? '', floor: floor?.name ?? '', count: 0 }
     counted.count += 1
     group.roomCounts.set(roomKey, counted)
+    const place = group.placeByEntry.get(entry.id) ?? { entryId: entry.id, room: counted.name, floor: counted.floor, count: 0, blank: 0 }
+    place.count += 1
+    if (!target.hasRecord) place.blank += 1
+    group.placeByEntry.set(entry.id, place)
   }
 
   const sorted = (set: Set<string>) => [...set].sort((a, b) => a.localeCompare(b))
   return [...groups.values()]
-    .map(({ roomCounts, brandSet, photoIds, photoRank: _rank, costSet, supplierSet, invoiceSet, dateSet, ...group }) => ({
+    .map(({ roomCounts, brandSet, photoIds, placeByEntry, photoRank: _rank, costSet, supplierSet, invoiceSet, dateSet, ...group }) => ({
       ...group,
+      ...placed(photoIds, placeByEntry, group.photo),
       brands: sorted(brandSet),
       rooms: [...roomCounts.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)),
       photoCount: photoIds.size,
@@ -411,6 +443,19 @@ export async function costGroups(
       acquisitionDates: [...dateSet].sort(),
     }))
     .sort((a, b) => b.missing - a.missing || b.total - a.total || a.name.localeCompare(b.name))
+}
+
+function placed(photoIds: Map<string, string>, byEntry: Map<string, CostPlace>, best: GroupPhoto | undefined) {
+  const places = [...byEntry.values()].sort((a, b) => b.count - a.count || a.room.localeCompare(b.room))
+  const order = new Map(places.map((place, i) => [place.entryId, i]))
+  const rank = (photo: GroupPhoto) => (photo.photoId === best?.photoId ? -1 : order.get(photo.entryId)!)
+  const photos = [...photoIds]
+    .map(([photoId, entryId]): PlacedPhoto => {
+      const { room, floor, count } = byEntry.get(entryId)!
+      return { photoId, entryId, room, floor, count }
+    })
+    .sort((a, b) => rank(a) - rank(b))
+  return { places, photos }
 }
 
 /** The key a bulk run groups by: a listed type, or the name of an unlisted item. */
@@ -432,15 +477,16 @@ export async function applyFinanceTemplate(
   exerciseId: string,
   groupKey: string,
   template: FinanceTemplate,
-  options: { onlyMissing: boolean; includeIncomplete?: boolean },
+  options: { onlyMissing: boolean; includeIncomplete?: boolean; entryIds?: string[] },
   actorId: string,
 ): Promise<number> {
+  // `entryIds` narrows the run to the rooms chosen by their photos.
   // `includeIncomplete` also reaches tags whose record lacks a figure
   // depreciation needs: to the register those are still missing a cost.
   const wanted = (target: FinanceTarget) =>
     !options.onlyMissing || !target.hasRecord || (options.includeIncomplete === true && !target.complete)
   const targets = (await financeTargets(exerciseId)).filter(
-    (target) => financeGroupKey(target.entry) === groupKey && wanted(target),
+    (target) => financeGroupKey(target.entry) === groupKey && wanted(target) && (!options.entryIds || options.entryIds.includes(target.entry.id)),
   )
   const byEntry = new Map<string, { entry: InspectionEntry; tags: string[] }>()
   for (const target of targets) {

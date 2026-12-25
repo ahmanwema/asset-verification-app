@@ -5,18 +5,20 @@ import { db } from '../db/db'
 import {
   applyFinanceTemplate,
   calculateDepreciation,
-  financeGroupKey,
-  financeTargets,
+  costGroups,
   residualAtEndOfLife,
+  type CostGroup,
+  type CostPlace,
   type FinanceTemplate,
 } from '../lib/depreciation'
 import { policyForType, lifeYearsText } from '../lib/categories'
 import { useSession } from '../state/session'
 import { useT } from '../i18n'
 import { Button, Card, EmptyState, Field, Select, StatTile, TextArea, TextInput, Toast } from '../components/ui'
+import { PhotoCarousel, PhotoThumb, PhotoViewer } from '../components/AssetPhotos'
 import type { DepreciationMethod } from '../types'
 
-type Scope = 'missing' | 'all'
+type Scope = 'missing' | 'all' | 'rooms'
 
 function numeric(value: string): number {
   const parsed = Number(value.replace(/,/g, ''))
@@ -42,6 +44,9 @@ export default function FinanceBulkPage() {
 
   const [groupKey, setGroupKey] = useState('')
   const [scope, setScope] = useState<Scope>('missing')
+  const [picked, setPicked] = useState<string[]>([])
+  const [replacing, setReplacing] = useState(false)
+  const [viewing, setViewing] = useState<number | null>(null)
   const [acquisitionDate, setAcquisitionDate] = useState('')
   const [availableDate, setAvailableDate] = useState('')
   const [cost, setCost] = useState('')
@@ -59,25 +64,13 @@ export default function FinanceBulkPage() {
 
   const data = useLiveQuery(async () => {
     if (!exercise) return undefined
-    const [targets, types, org] = await Promise.all([
-      financeTargets(exercise.id),
-      db.assetTypes.toArray(),
-      db.organizations.get(exercise.orgId),
-    ])
+    const [types, org] = await Promise.all([db.assetTypes.toArray(), db.organizations.get(exercise.orgId)])
     const typeById = new Map(types.map((type) => [type.id, type]))
-    const groups = new Map<string, { key: string; name: string; total: number; missing: number }>()
-    for (const target of targets) {
-      const key = financeGroupKey(target.entry)
-      const name = target.entry.isUnlistedItem
-        ? (target.entry.unlistedItemName ?? t('entry.unlisted'))
-        : (typeById.get(target.entry.assetTypeId ?? '')?.name ?? t('asset.unknown'))
-      const group = groups.get(key) ?? { key, name, total: 0, missing: 0 }
-      group.total += 1
-      if (!target.hasRecord) group.missing += 1
-      groups.set(key, group)
-    }
     return {
-      groups: [...groups.values()].sort((a, b) => b.missing - a.missing || b.total - a.total),
+      groups: await costGroups(exercise.id, (entry) =>
+        entry.isUnlistedItem
+          ? (entry.unlistedItemName ?? t('entry.unlisted'))
+          : (typeById.get(entry.assetTypeId ?? '')?.name ?? t('asset.unknown'))),
       fiscalYearEndMonth: org?.fiscalYearEndMonth ?? 12,
       policyByType: new Map(types.map((type) => [type.id, policyForType(org, type)])),
     }
@@ -86,6 +79,10 @@ export default function FinanceBulkPage() {
   /** Choosing a type brings its category's approved rate with it. */
   function chooseType(key: string) {
     setGroupKey(key)
+    setScope('missing')
+    setPicked([])
+    setReplacing(false)
+    setError('')
     const policy = data?.policyByType.get(key)
     if (!policy) return
     setMethod(policy.method)
@@ -94,8 +91,15 @@ export default function FinanceBulkPage() {
   }
 
   const group = data?.groups.find((item) => item.key === groupKey)
-  const targetCount = group ? (scope === 'missing' ? group.missing : group.total) : 0
-  const replaceCount = group && scope === 'all' ? group.total - group.missing : 0
+  const chosen: CostPlace[] = (group?.places ?? []).filter((place) => scope !== 'rooms' || picked.includes(place.entryId))
+  const missing = chosen.reduce((n, place) => n + place.blank, 0)
+  const costed = chosen.reduce((n, place) => n + place.count - place.blank, 0)
+  const replaceCount = scope === 'all' || (scope === 'rooms' && replacing) ? costed : 0
+  const targetCount = missing + replaceCount
+
+  function togglePlace(entryId: string) {
+    setPicked((now) => (now.includes(entryId) ? now.filter((id) => id !== entryId) : [...now, entryId]))
+  }
 
   const template = useMemo<FinanceTemplate>(() => ({
     acquisitionDate,
@@ -140,7 +144,7 @@ export default function FinanceBulkPage() {
       return
     }
     if (targetCount === 0) {
-      setError(t('finance.bulkNothing'))
+      setError(t(scope === 'rooms' && picked.length === 0 ? 'finance.bulkChooseRooms' : 'finance.bulkNothing'))
       return
     }
     setBusy(true)
@@ -150,11 +154,19 @@ export default function FinanceBulkPage() {
         exercise.id,
         group.key,
         template,
-        { onlyMissing: scope === 'missing' },
+        { onlyMissing: replaceCount === 0, entryIds: scope === 'rooms' ? picked : undefined },
         inspector.id,
       )
       setToast(t('finance.bulkDone', { n: written }))
-      setTimeout(() => navigate('/finance'), 1200)
+      if (scope === 'rooms') {
+        // The rest of the type is usually costed next, at another price.
+        setPicked([])
+        setReplacing(false)
+        setCost('')
+        setTimeout(() => setToast(null), 2000)
+      } else {
+        setTimeout(() => navigate('/finance'), 1200)
+      }
     } finally {
       setBusy(false)
     }
@@ -179,23 +191,59 @@ export default function FinanceBulkPage() {
       {!isAdmin && <Card className="border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">{t('finance.adminOnly')}</Card>}
 
       <Card className="space-y-4 p-4">
-        <Field label={t('finance.bulkType')}>
-          <Select value={groupKey} onChange={(e) => chooseType(e.target.value)} disabled={!isAdmin}>
-            <option value="">{t('finance.bulkSelectType')}</option>
-            {(data?.groups ?? []).map((item) => (
-              <option key={item.key} value={item.key}>
-                {item.name} — {item.missing}/{item.total}
-              </option>
-            ))}
-          </Select>
-        </Field>
+        <div>
+          <p className="field-label">{t('finance.bulkType')}</p>
+          <TypePicker groups={data?.groups} chosen={group} onChoose={chooseType} disabled={!isAdmin} />
+        </div>
         {group && (
           <Field label={t('finance.bulkScope')}>
             <Select value={scope} onChange={(e) => setScope(e.target.value as Scope)} disabled={!isAdmin}>
-              <option value="missing">{t('finance.bulkMissingOnly', { n: group.missing })}</option>
+              <option value="missing">{t('finance.bulkMissingOnly', { n: blankIn(group) })}</option>
               <option value="all">{t('finance.bulkAll', { n: group.total })}</option>
+              {group.places.length > 1 && <option value="rooms">{t('finance.bulkRooms')}</option>}
             </Select>
           </Field>
+        )}
+        {group && group.photos.length > 0 && (
+          <PhotoCarousel
+            key={group.key}
+            photos={group.photos}
+            alt={group.name}
+            onOpen={setViewing}
+            footer={scope === 'rooms' ? (photo) => (
+              <label className="mt-2 flex items-center gap-2 text-sm font-semibold text-brand-800">
+                <input type="checkbox" className="h-5 w-5" checked={picked.includes(photo.entryId)} onChange={() => togglePlace(photo.entryId)} />
+                {t('finance.bulkPickRoom')}
+              </label>
+            ) : undefined}
+          />
+        )}
+        {group && group.photos.length === 0 && <p className="text-xs text-slate-500">{t('costTypes.noPhotoTaken')}</p>}
+        {group && <PhotoViewer photos={group.photos} alt={group.name} start={viewing} onClose={() => setViewing(null)} />}
+
+        {group && scope === 'rooms' && (
+          <div className="space-y-2">
+            <p className="text-xs text-slate-600">{t('finance.bulkRoomsHint')}</p>
+            <ul className="max-h-72 divide-y divide-slate-100 overflow-y-auto rounded-xl border border-slate-200">
+              {group.places.map((place) => (
+                <li key={place.entryId}>
+                  <label className="flex items-center gap-3 px-3 py-2 text-sm">
+                    <input type="checkbox" className="h-5 w-5 shrink-0" checked={picked.includes(place.entryId)} onChange={() => togglePlace(place.entryId)} />
+                    <span className="min-w-0 flex-1 text-slate-800">{[place.room || '—', place.floor].filter(Boolean).join(' · ')}</span>
+                    <span className={`shrink-0 text-xs font-semibold ${place.blank ? 'text-amber-700' : 'text-emerald-700'}`}>
+                      {place.blank ? t('finance.bulkWithout', { n: place.blank, total: place.count }) : t('finance.bulkCosted', { n: place.count })}
+                    </span>
+                  </label>
+                </li>
+              ))}
+            </ul>
+            {costed > 0 && (
+              <label className="flex items-center gap-2 text-sm text-slate-700">
+                <input type="checkbox" className="h-5 w-5" checked={replacing} onChange={(e) => setReplacing(e.target.checked)} />
+                {t('finance.bulkReplaceToo', { n: costed })}
+              </label>
+            )}
+          </div>
         )}
         {replaceCount > 0 && (
           <p className="rounded-xl bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900">
@@ -274,6 +322,64 @@ export default function FinanceBulkPage() {
       )}
 
       <Toast message={toast} />
+    </div>
+  )
+}
+
+const blankIn = (group: CostGroup) => group.places.reduce((n, place) => n + place.blank, 0)
+
+/** Asset types to choose from by sight: names such as "Office Chair 2" say little. */
+function TypePicker({ groups, chosen, onChoose, disabled }: { groups: CostGroup[] | undefined; chosen?: CostGroup; onChoose: (key: string) => void; disabled: boolean }) {
+  const t = useT()
+  const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const needle = query.trim().toLowerCase()
+  const shown = (groups ?? []).filter((group) => !needle || `${group.name} ${group.brands.join(' ')}`.toLowerCase().includes(needle))
+
+  return (
+    <div className="space-y-2">
+      <button
+        type="button"
+        disabled={disabled}
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+        className="field-input flex items-center justify-between gap-2 bg-white text-left"
+      >
+        <span className="min-w-0 truncate">
+          {chosen ? `${chosen.name} — ${t('finance.bulkWithout', { n: blankIn(chosen), total: chosen.total })}` : t('finance.bulkSelectType')}
+        </span>
+        <span aria-hidden="true" className="text-slate-500">{open ? '▴' : '▾'}</span>
+      </button>
+      {open && (
+        <div className="space-y-2 rounded-xl border border-slate-200 p-2">
+          <TextInput type="search" value={query} placeholder={t('finance.bulkSearch')} aria-label={t('finance.bulkSearch')} onChange={(e) => setQuery(e.target.value)} />
+          <ul className="max-h-96 divide-y divide-slate-100 overflow-y-auto">
+            {shown.map((group) => (
+              <li key={group.key}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onChoose(group.key)
+                    setOpen(false)
+                    setQuery('')
+                  }}
+                  className={`flex w-full items-center gap-3 p-2 text-left ${group.key === chosen?.key ? 'bg-brand-50' : 'hover:bg-slate-50'}`}
+                >
+                  <PhotoThumb photo={group.photo} alt="" className="h-16 w-16" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-sm font-semibold text-slate-900">{group.name}</span>
+                    <span className={`block text-xs font-semibold ${blankIn(group) ? 'text-amber-700' : 'text-emerald-700'}`}>
+                      {blankIn(group) ? t('finance.bulkWithout', { n: blankIn(group), total: group.total }) : t('finance.bulkCosted', { n: group.total })}
+                    </span>
+                    {group.photoCount > 1 && <span className="block text-xs text-slate-500">{t('costTypes.photos', { n: group.photoCount })}</span>}
+                  </span>
+                </button>
+              </li>
+            ))}
+            {groups && shown.length === 0 && <li className="p-3 text-sm text-slate-500">{t('common.noResults')}</li>}
+          </ul>
+        </div>
+      )}
     </div>
   )
 }
