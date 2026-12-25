@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { db } from '../db/db'
 import { resetDb, seedFixture, type Fixture } from '../test/fixtures'
 import type { AssetFinancialRecord, CategoryPolicy } from '../types'
-import { SUGGESTED_POLICIES, applyCategoryRates, approvedPolicy, countStaleRates, defaultLifeYears, rateFields } from './categories'
+import { SUGGESTED_POLICIES, applyCategoryRates, approvedPolicy, countStaleRates, defaultLifeYears, mergeCategories, policyForType, rateFields } from './categories'
 import { calculateDepreciation, saveFinancialRecords } from './depreciation'
 import { saveEntry } from './entries'
 
@@ -11,7 +11,8 @@ const furniture: CategoryPolicy = { category: 'Furniture', method: 'diminishing_
 describe('rates', () => {
   it('reads a straight-line rate as a life, and lets a reducing balance run down to about 5%', () => {
     expect(defaultLifeYears('straight_line', 12.5)).toBe(8)
-    for (const { annualRate, usefulLifeYears } of SUGGESTED_POLICIES) {
+    for (const { method, annualRate, usefulLifeYears } of SUGGESTED_POLICIES) {
+      if (method === 'straight_line') continue
       expect(Math.pow(1 - annualRate / 100, usefulLifeYears)).toBeLessThanOrEqual(0.05)
     }
     expect(rateFields({ ...furniture, method: 'straight_line' })).toEqual({
@@ -24,6 +25,33 @@ describe('rates', () => {
     const { org } = await seedFixture()
     expect(approvedPolicy(org, 'Furniture')).toBeUndefined()
     expect(approvedPolicy({ ...org, categoryPolicies: [furniture] }, ' furniture ')).toEqual(furniture)
+  })
+})
+
+describe('the six categories', () => {
+  it('merges the old categories, keeps a lower rate for heavy vehicles and asks for rates again', async () => {
+    await resetDb()
+    const { org, chair } = await seedFixture()
+    const add = (id: string, category: string) => db.assetTypes.add({ ...chair, id, code: id.toUpperCase(), name: id, category })
+    await add('car', 'Light Vehicles')
+    await add('bus', 'Heavy Vehicles')
+    await add('microscope', 'Laboratory Equipment')
+    await add('own', 'Prayer Items')
+    await db.organizations.update(org.id, { categoryPolicies: [furniture] })
+
+    expect(await mergeCategories(org.id)).toBe(5)
+    const category = async (id: string) => (await db.assetTypes.get(id))?.category
+    expect(await category(chair.id)).toBe('Furniture and Fittings')
+    expect(await category('car')).toBe('Motor Vehicles')
+    expect(await category('microscope')).toBe('Equipment')
+    expect(await category('own')).toBe('Prayer Items')
+    const saved = { ...(await db.organizations.get(org.id))! }
+    expect(saved.categoryPolicies).toBeUndefined()
+
+    saved.categoryPolicies = SUGGESTED_POLICIES
+    expect(policyForType(saved, await db.assetTypes.get('car'))?.annualRate).toBe(37.5)
+    expect(policyForType(saved, await db.assetTypes.get('bus'))).toMatchObject({ category: 'Motor Vehicles', annualRate: 25 })
+    expect(await mergeCategories(org.id)).toBe(0)
   })
 })
 

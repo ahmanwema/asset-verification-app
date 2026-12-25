@@ -24,6 +24,7 @@ import {
 import { CONDITIONS, type Condition, type InspectionEntry } from '../types'
 import AssetActionSheet from '../components/AssetActionSheet'
 import { custodianText } from '../components/AssetTimeline'
+import { isBuildingType } from '../lib/categories'
 import { custodyFrom } from '../lib/asset-events'
 
 export default function RoomPage() {
@@ -70,7 +71,7 @@ export default function RoomPage() {
       room,
       floor,
       custodian: custodyFrom(roomEvents).room(roomId),
-      assetTypes: allAssetTypes.filter((a) => a.active),
+      assetTypes: allAssetTypes.filter((a) => a.active && !isBuildingType(a)),
       allAssetTypes,
       entries: liveEntries,
       /** Labels still to print, by entry id. */
@@ -398,7 +399,7 @@ export default function RoomPage() {
 
       <div className="space-y-2 pt-2">
         {tagCount > 0 && (
-          <Button variant="secondary" full onClick={() => navigate(`/movements?room=${encodeURIComponent(room.id)}`)}>
+          <Button variant="secondary" full onClick={() => navigate(`/assets/movement?room=${encodeURIComponent(room.id)}`)}>
             {t('ev.title')}
           </Button>
         )}

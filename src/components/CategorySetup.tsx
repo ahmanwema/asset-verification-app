@@ -4,10 +4,14 @@ import { db } from '../db/db'
 import type { StringKey } from '../i18n/strings'
 import { useT } from '../i18n'
 import {
+  BUILDING,
   applyCategoryRates,
   categoryChoices,
   countStaleRates,
   defaultLifeYears,
+  isBuildingType,
+  mergeCategories,
+  planCategoryMerge,
   policiesFor,
 } from '../lib/categories'
 import { classifyAssetTypes, type CategorySuggestion } from '../lib/classify'
@@ -76,10 +80,13 @@ export function ClassifyCard({
     }
   }, [])
 
-  const choices = categoryChoices(org)
+  // A type under Building leaves every room's checklist, so only a person puts one there.
+  const choices = categoryChoices(org).filter((choice) => choice.name !== BUILDING)
   const names = choices.map((choice) => choice.name)
-  const active = assetTypes.filter((type) => type.active)
-  const unsorted = active.filter((type) => type.category === 'Other' || !names.includes(type.category))
+  const active = assetTypes.filter((type) => type.active && !isBuildingType(type))
+  // Those the merge can place by itself need no AI.
+  const mergeable = new Set(planCategoryMerge(active).map((move) => move.type.id))
+  const unsorted = active.filter((type) => !mergeable.has(type.id) && (type.category === 'Other' || !names.includes(type.category)))
 
   async function run(types: AssetType[]) {
     if (!providers?.length) return
@@ -198,6 +205,92 @@ export function ClassifyCard({
   )
 }
 
+/** Offered while asset types still sit in a category from the older, longer list. */
+export function MergeCategoriesCard({ orgId, assetTypes, flash }: { orgId: string; assetTypes: AssetType[]; flash: (message: string) => void }) {
+  const t = useT()
+  const [confirming, setConfirming] = useState(false)
+  const moves = planCategoryMerge(assetTypes)
+  if (moves.length === 0) return null
+  const into = new Map<string, Map<string, number>>()
+  for (const { type, to } of moves) {
+    const from = into.get(to) ?? new Map<string, number>()
+    from.set(type.category, (from.get(type.category) ?? 0) + 1)
+    into.set(to, from)
+  }
+  return (
+    <Card className="order-first space-y-3 border-amber-200 bg-amber-50 p-3">
+      <div>
+        <p className="text-sm font-bold text-amber-900">{t('cat.mergeTitle')}</p>
+        <p className="mt-0.5 text-xs text-amber-900">{t('cat.mergeHint')}</p>
+      </div>
+      <ul className="space-y-1 text-xs text-slate-700">
+        {[...into].map(([to, from]) => (
+          <li key={to}>
+            <span className="font-bold">{to}</span> ← {[...from].map(([name, n]) => `${name} (${n})`).join(', ')}
+          </li>
+        ))}
+      </ul>
+      {confirming ? (
+        <div className="grid grid-cols-2 gap-2">
+          <Button variant="secondary" onClick={() => setConfirming(false)}>{t('common.cancel')}</Button>
+          <Button onClick={() => void mergeCategories(orgId).then((n) => flash(t('cat.saved', { n })))}>
+            {t('cat.mergeConfirm', { n: moves.length })}
+          </Button>
+        </div>
+      ) : (
+        <Button variant="secondary" full onClick={() => setConfirming(true)}>{t('cat.merge')}</Button>
+      )}
+    </Card>
+  )
+}
+
+/** Asset types depreciated at another rate than the rest of their category. */
+function OwnRates({ assetTypes, canEdit }: { assetTypes: AssetType[]; canEdit: boolean }) {
+  const t = useT()
+  const own = assetTypes.filter((type) => type.annualRate)
+
+  async function setRate(id: string, annualRate: number | undefined) {
+    const type = await db.assetTypes.get(id)
+    if (type) await db.assetTypes.put({ ...type, annualRate, updatedAt: Date.now(), syncStatus: 'pending' })
+  }
+
+  return (
+    <div className="space-y-2 rounded-xl border border-slate-200 p-3">
+      <p className="text-xs font-bold text-slate-700">{t('cat.ownRates')}</p>
+      <p className="text-xs text-slate-500">{t('cat.ownRatesHint')}</p>
+      {own.map((type) => (
+        <div key={type.id} className="grid grid-cols-[1fr_5rem_auto] items-center gap-2">
+          <p className="truncate text-sm text-slate-900">{type.name} <span className="text-xs text-slate-500">({type.category})</span></p>
+          <TextInput
+            type="number" min="0.01" max="100" step="0.5"
+            defaultValue={type.annualRate}
+            disabled={!canEdit}
+            aria-label={`${t('finance.rate')}: ${type.name}`}
+            onBlur={(e) => {
+              const rate = Number(e.target.value)
+              if (rate > 0 && rate <= 100 && rate !== type.annualRate) void setRate(type.id, rate)
+            }}
+            className="py-1.5 text-sm"
+          />
+          {canEdit && (
+            <button type="button" className="text-xs font-semibold text-red-600" onClick={() => void setRate(type.id, undefined)}>
+              {t('common.delete')}
+            </button>
+          )}
+        </div>
+      ))}
+      {canEdit && (
+        <Select value="" aria-label={t('cat.addOwnRate')} className="py-1.5 text-sm" onChange={(e) => void setRate(e.target.value, 25)}>
+          <option value="">{t('cat.addOwnRate')}</option>
+          {assetTypes.filter((type) => type.active && !type.annualRate).map((type) => (
+            <option key={type.id} value={type.id}>{type.name}</option>
+          ))}
+        </Select>
+      )}
+    </div>
+  )
+}
+
 function disagrees(row: ReviewRow): boolean {
   return new Set(Object.values(row.answers).map((answer) => answer.category)).size > 1
 }
@@ -313,6 +406,7 @@ export function CategoryRatesCard({
             ))}
           </ul>
           <p className="text-right text-[11px] text-slate-500">{t('cat.columns')}</p>
+          <OwnRates assetTypes={assetTypes} canEdit={canEdit} />
           {canEdit && (
             <>
               <div className="grid grid-cols-[1fr_auto] gap-2">

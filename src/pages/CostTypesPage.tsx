@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../db/db'
 import { applyFinanceTemplate, costGroups, financeGroupKey, type CostGroup, type GroupPhoto } from '../lib/depreciation'
-import { approvedPolicy, lifeYearsText, rateFields } from '../lib/categories'
+import { policyForType, lifeYearsText, rateFields } from '../lib/categories'
 import { collectLabels, labelCellHtml, labelCss, labelOrgName, labelQr, type LabelData } from '../lib/labels'
 import { LABEL_SIZES } from '../lib/label-size'
 import { photoBlob } from '../lib/photos'
@@ -97,7 +97,7 @@ export default function CostTypesPage() {
   const policyByType = useLiveQuery(async () => {
     if (!exercise) return undefined
     const [org, types] = await Promise.all([db.organizations.get(exercise.orgId), db.assetTypes.toArray()])
-    return new Map(types.map((type) => [type.id, approvedPolicy(org, type.category)]))
+    return new Map(types.map((type) => [type.id, policyForType(org, type)]))
   }, [exercise?.orgId])
 
   const filtered = useMemo(() => {

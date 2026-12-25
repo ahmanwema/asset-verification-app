@@ -42,8 +42,9 @@ export default function AssetPage() {
       db.assetEvents.where('exerciseId').equals(entry.exerciseId).toArray(),
       db.rooms.where('exerciseId').equals(entry.exerciseId).toArray(),
     ])
+    const block = entry.blockId ? await db.blocks.get(entry.blockId) : undefined
     const organization = entryExercise ? await db.organizations.get(entryExercise.orgId) : undefined
-    return { entry, tag, disposal, room, floor, assetType, entryExercise, organization, inspectors, events, rooms }
+    return { entry, tag, disposal, room, floor, assetType, entryExercise, organization, inspectors, events, rooms, block }
   }, [entryId, wantedTag, wantedItem])
 
   // A phone opening a QR for the first time may not hold this entry yet. Pull
@@ -97,7 +98,7 @@ export default function AssetPage() {
     )
   }
 
-  const { entry, tag, disposal, room, floor, assetType, entryExercise, organization, inspectors, events, rooms } = data
+  const { entry, tag, disposal, room, floor, assetType, entryExercise, organization, inspectors, events, rooms, block } = data
   const whoById = new Map(inspectors.map((person) => [person.id, person.name]))
   const description = entry.isUnlistedItem
     ? (entry.unlistedItemName ?? t('entry.unlisted'))
@@ -179,7 +180,7 @@ export default function AssetPage() {
         </div>
         {canAct && (
           <div className="grid grid-cols-2 gap-2">
-            <Button className="px-2 text-sm" onClick={() => setAction('move')}>{t('ev.action.move')}</Button>
+            {!block && <Button className="px-2 text-sm" onClick={() => setAction('move')}>{t('ev.action.move')}</Button>}
             <Button className="px-2 text-sm" variant="secondary" onClick={() => setAction('custodian')}>{t('ev.action.custodian')}</Button>
             <Button className="px-2 text-sm" variant="secondary" onClick={() => setAction('condition')}>{t('ev.action.condition')}</Button>
             {isAdmin && <Button className="px-2 text-sm" variant="danger" onClick={() => setAction('dispose')}>{t('ev.action.dispose')}</Button>}
@@ -189,8 +190,14 @@ export default function AssetPage() {
 
       <Card className="space-y-3 p-4">
         <div className="grid grid-cols-2 gap-3 text-sm">
-          <Info label={t('common.floor')} value={floor?.name ?? '—'} />
-          <Info label={t('common.room')} value={room?.name ?? '—'} />
+          {block ? (
+            <Info label={t('reg.block')} value={block.name} />
+          ) : (
+            <>
+              <Info label={t('common.floor')} value={floor?.name ?? '—'} />
+              <Info label={t('common.room')} value={room?.name ?? '—'} />
+            </>
+          )}
           <Info label={t('entry.quantity')} value={String(entry.quantity)} />
           <Info label={t('asset.verifiedOn')} value={new Date(entry.inspectedAt).toLocaleString()} />
         </div>

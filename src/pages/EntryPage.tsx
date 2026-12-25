@@ -12,6 +12,7 @@ import {
   deleteEntry,
   saveEntry,
 } from '../lib/entries'
+import { isBuildingType } from '../lib/categories'
 import { allocateTagNumbers, deriveCode } from '../lib/tags'
 import { breakdownIsValid } from '../lib/queries'
 import { blobToArrayBuffer, compressImage, photoBlob, photosFor } from '../lib/photos'
@@ -133,7 +134,7 @@ export default function EntryPage() {
       floor,
       block,
       assetType,
-      assetTypes: assetTypes.filter((a) => a.active),
+      assetTypes: assetTypes.filter((a) => a.active && !isBuildingType(a)),
       entries,
       existing,
       inspectors,

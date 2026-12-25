@@ -19,7 +19,9 @@ export function custodianText(custodian?: Custodian): string {
 export function describeEvent(event: AssetEvent, t: T, names: EventNames): { title: string; details: string[] } {
   const details: string[] = []
   let title = ''
-  if (event.kind === 'moved') {
+  if (event.kind === 'registered') {
+    title = event.roomId ? t('ev.registeredIn', { room: names.room(event.roomId) }) : t('ev.registered')
+  } else if (event.kind === 'moved') {
     title = t(event.correction ? 'ev.corrected' : 'ev.moved', {
       from: names.room(event.fromRoomId),
       to: names.room(event.toRoomId),
@@ -43,7 +45,7 @@ export function describeEvent(event: AssetEvent, t: T, names: EventNames): { tit
     if (event.proceeds) details.push(`TZS ${event.proceeds.toLocaleString('en-TZ')}`)
     if (event.reference) details.push(t('ev.referenceIs', { ref: event.reference }))
   } else {
-    title = t('ev.restored', { room: names.room(event.roomId) })
+    title = event.roomId ? t('ev.restored', { room: names.room(event.roomId) }) : t('ev.restoredBuilding')
   }
   if (event.approvedBy) details.push(t('ev.approvedByIs', { name: event.approvedBy }))
   if (event.note) details.push(event.note)
@@ -51,6 +53,7 @@ export function describeEvent(event: AssetEvent, t: T, names: EventNames): { tit
 }
 
 const DOT: Record<AssetEvent['kind'], string> = {
+  registered: 'border-slate-400',
   moved: 'border-sky-400',
   custodian: 'border-brand-500',
   condition: 'border-amber-400',

@@ -1,5 +1,5 @@
 import { db } from '../db/db'
-import type { AssetFinancialRecord, CategoryPolicy, DepreciationMethod, InspectionEntry, Organization } from '../types'
+import type { AssetFinancialRecord, AssetType, CategoryPolicy, DepreciationMethod, InspectionEntry, Organization } from '../types'
 import { financialRecordComplete, saveFinancialRecords } from './depreciation'
 
 /**
@@ -17,37 +17,32 @@ export function defaultLifeYears(method: DepreciationMethod, annualRate: number)
   return Math.ceil(Math.log(0.05) / Math.log(1 - annualRate / 100))
 }
 
-/** [category, annual rate %, what belongs in it — sent to the AI] */
-const SUGGESTED: Array<[string, number, string]> = [
-  ['Furniture', 12.5, 'chairs, stools, tables, desks, benches, workbenches, cabinets, shelves, racks, beds, sofas, lockers, lecterns'],
+export const BUILDING = 'Building'
+
+/** [category, annual rate %, what belongs in it — sent to the AI, method] */
+const SUGGESTED: Array<[string, number, string, DepreciationMethod?]> = [
+  ['Furniture and Fittings', 12.5, 'chairs, tables, desks, benches, workbenches, cabinets, shelves, beds, sofas, lockers, lecterns, portraits, mirrors, rugs, curtains'],
+  [BUILDING, 5, 'whole buildings and permanent structures, never an item inside one', 'straight_line'],
+  ['Motor Vehicles', 37.5, 'cars, pickups, motorcycles, buses, trucks, trailers'],
   ['ICT Equipment', 37.5, 'computers, laptops, tablets, phones, printers, scanners, keyboards, network switches, access points, patch panels, data racks'],
-  ['Audio-Visual Equipment', 12.5, 'televisions, decoders, projectors, speakers, amplifiers, microphones, cameras, lenses, tripods and their accessories'],
-  ['Teaching Equipment', 12.5, 'whiteboards, greenboards, smart boards, notice boards, teaching aids'],
-  ['Laboratory Equipment', 12.5, 'microscopes, burners, retort stands and other scientific apparatus; not laboratory furniture'],
-  ['Electrical Equipment', 12.5, 'fans, air conditioners, air coolers, lights, stabilizers'],
-  ['Solar & Power Equipment', 12.5, 'solar panels, inverters, charge controllers, batteries, generators, solar lights'],
-  ['Kitchen & Catering Equipment', 12.5, 'ovens, freezers, mixers, water dispensers, coffee machines'],
-  ['Safety & Security Equipment', 12.5, 'fire extinguishers, hose reels, alarms, security cameras, safes, strong boxes, first aid boxes, two-way radios, attendance terminals'],
-  ['Sanitation & Water Equipment', 12.5, 'dustbins, mops, soap dispensers, sinks, water tanks'],
-  ['Workshop Equipment', 12.5, 'sewing machines, vocational machines and tools'],
   ['Office Equipment', 12.5, 'paper cutters, laminators, suggestion boxes and other non-ICT office machines'],
-  ['Fixtures & Decor', 12.5, 'framed portraits, mirrors, rugs, curtains, trophies'],
-  ['Light Vehicles', 37.5, 'cars, pickups, motorcycles, minibuses under 30 seats, goods vehicles under 7 tonnes'],
-  ['Heavy Vehicles', 25, 'buses with 30 seats or more, heavy trucks, dump trucks, trailers'],
-  ['Other', 12.5, 'only when nothing else fits'],
+  ['Equipment', 12.5, 'everything else: electrical, solar, laboratory, kitchen, safety, security, cleaning and workshop equipment, teaching boards, televisions, speakers, cameras'],
 ]
 
 /**
- * Starting point offered to the administrator: the reducing-balance rates of
- * the Tanzanian income tax classes (37.5%, 25%, 12.5%). They are tax rates, and
- * a school's accounts may use others, so nothing is applied until saved.
+ * Starting point offered to the administrator: the rates of the Tanzanian
+ * income tax classes (reducing balance 37.5%, 25% and 12.5%; buildings 5%
+ * straight line). They are tax rates, and a school's accounts may use others,
+ * so nothing is applied until saved.
  */
-export const SUGGESTED_POLICIES: CategoryPolicy[] = SUGGESTED.map(([category, annualRate]) => ({
-  category,
-  method: 'diminishing_balance',
-  annualRate,
-  usefulLifeYears: defaultLifeYears('diminishing_balance', annualRate),
-}))
+export const SUGGESTED_POLICIES: CategoryPolicy[] = SUGGESTED.map(
+  ([category, annualRate, , method = 'diminishing_balance']) => ({
+    category,
+    method,
+    annualRate,
+    usefulLifeYears: defaultLifeYears(method, annualRate),
+  }),
+)
 
 const HINTS = new Map(SUGGESTED.map(([category, , hint]) => [category, hint]))
 
@@ -64,6 +59,69 @@ const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLow
 /** The approved rate for a category; undefined until an administrator saves one. */
 export function approvedPolicy(org: Organization | undefined, category: string | undefined): CategoryPolicy | undefined {
   return category ? org?.categoryPolicies?.find((policy) => same(policy.category, category)) : undefined
+}
+
+/** A building is registered as a whole, so it is on no room's checklist. */
+export function isBuildingType(type: Pick<AssetType, 'category'> | undefined): boolean {
+  return type !== undefined && same(type.category, BUILDING)
+}
+
+/** The approved rate for an asset type: its own when it has one, or its category's. */
+export function policyForType(org: Organization | undefined, type: AssetType | undefined): CategoryPolicy | undefined {
+  const policy = approvedPolicy(org, type?.category)
+  if (!policy || !type?.annualRate) return policy
+  return { ...policy, annualRate: type.annualRate, usefulLifeYears: defaultLifeYears(policy.method, type.annualRate) }
+}
+
+/** Where the categories used before the list was cut to six went. */
+const MERGED: Record<string, { to: string; annualRate?: number }> = {
+  furniture: { to: 'Furniture and Fittings' },
+  fittings: { to: 'Furniture and Fittings' },
+  'fixtures & decor': { to: 'Furniture and Fittings' },
+  'light vehicles': { to: 'Motor Vehicles' },
+  // Buses and lorries are in a lower tax class than cars.
+  'heavy vehicles': { to: 'Motor Vehicles', annualRate: 25 },
+  ...Object.fromEntries(
+    [
+      'audio-visual equipment', 'teaching equipment', 'laboratory equipment', 'lab equipment', 'electrical equipment',
+      'electrical', 'solar & power equipment', 'power', 'kitchen & catering equipment', 'appliance',
+      'safety & security equipment', 'sanitation & water equipment', 'workshop equipment',
+    ].map((name) => [name, { to: 'Equipment' }]),
+  ),
+}
+
+export interface CategoryMove {
+  type: AssetType
+  to: string
+  annualRate?: number
+}
+
+/** The asset types still under a category that has since been merged. */
+export function planCategoryMerge(types: AssetType[]): CategoryMove[] {
+  return types.flatMap((type) => {
+    const merged = MERGED[type.category.trim().toLowerCase()]
+    return merged ? [{ type, to: merged.to, annualRate: type.annualRate ?? merged.annualRate }] : []
+  })
+}
+
+/**
+ * Moves asset types into the six categories. Rates approved for a category
+ * that no longer exists cannot carry over, so they have to be approved again;
+ * figures already saved on assets are not touched.
+ */
+export async function mergeCategories(orgId: string): Promise<number> {
+  return db.transaction('rw', db.assetTypes, db.organizations, async () => {
+    const moves = planCategoryMerge(await db.assetTypes.where('orgId').equals(orgId).toArray())
+    const updatedAt = Date.now()
+    await db.assetTypes.bulkPut(
+      moves.map(({ type, to, annualRate }) => ({ ...type, category: to, annualRate, updatedAt, syncStatus: 'pending' as const })),
+    )
+    const org = await db.organizations.get(orgId)
+    if (org?.categoryPolicies?.some((policy) => MERGED[policy.category.trim().toLowerCase()])) {
+      await db.organizations.put({ ...org, categoryPolicies: undefined, updatedAt, syncStatus: 'pending' })
+    }
+    return moves.length
+  })
 }
 
 export type RateFields = Pick<AssetFinancialRecord, 'depreciationMethod' | 'annualDepreciationRate' | 'usefulLifeMonths'>
@@ -108,7 +166,7 @@ async function staleEntries(exerciseId: string) {
   const typeById = new Map(types.map((type) => [type.id, type]))
   return entries.flatMap((entry) => {
     if (entry.deleted || entry.notPresent || !entry.assetTypeId) return []
-    const policy = approvedPolicy(org, typeById.get(entry.assetTypeId)?.category)
+    const policy = policyForType(org, typeById.get(entry.assetTypeId))
     const records = policy ? repriced(entry, policy) : []
     return records.length > 0 && policy ? [{ entryId: entry.id, policy, count: records.length }] : []
   })

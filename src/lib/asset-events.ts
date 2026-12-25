@@ -1,6 +1,8 @@
 import { db, uid } from '../db/db'
 import type {
   AssetEvent,
+  AssetFinancialRecord,
+  AssetType,
   Condition,
   ConditionCause,
   Custodian,
@@ -13,7 +15,8 @@ import { CONDITIONS } from '../types'
 import { EDIT_HISTORY_LIMIT, diffEntries, itemDetailFor } from './entries'
 import { transferPrintedTags } from './label-prints'
 import { itemConditions } from './queries'
-import { parseTag } from './tags'
+import { BUILDING, isBuildingType, policyForType, rateFields } from './categories'
+import { allocateTagNumbers, parseTag } from './tags'
 
 export type AssetEventErrorCode =
   | 'no-selection'
@@ -24,6 +27,8 @@ export type AssetEventErrorCode =
   | 'out-of-order'
   | 'custodian-required'
   | 'already-restored'
+  | 'building-stays'
+  | 'bad-quantity'
 
 export class AssetEventError extends Error {
   constructor(readonly code: AssetEventErrorCode) {
@@ -260,7 +265,7 @@ async function takeOut(entry: InspectionEntry, tags: Set<string>, actorId: strin
 }
 
 /** Puts items in a room, on the card of their kind when the room has one. */
-async function putIn(units: InspectionEntry[], room: Room, actorId: string, now: number): Promise<InspectionEntry> {
+async function putIn(units: InspectionEntry[], room: Room, actorId: string, now: number, carried = true): Promise<InspectionEntry> {
   const [first] = units
   const name = (entry: InspectionEntry) => (entry.unlistedItemName ?? '').trim().toLowerCase()
   const card = (await db.entries.where('roomId').equals(room.id).toArray()).find(
@@ -270,7 +275,7 @@ async function putIn(units: InspectionEntry[], room: Room, actorId: string, now:
       (first.isUnlistedItem ? name(entry) === name(first) : entry.assetTypeId === first.assetTypeId),
   )
   // The label is stuck to the asset: it keeps its number in the new room.
-  const arriving = units.map((unit) => ({ ...unit, acceptedTagNumbers: unit.tagNumbers }))
+  const arriving = carried ? units.map((unit) => ({ ...unit, acceptedTagNumbers: unit.tagNumbers })) : units
   if (card) {
     const joined = cardFrom(card, [...(card.notPresent ? [] : unitsOf(card)), ...arriving], now)
     joined.photoIds = [...new Set([...card.photoIds, ...joined.photoIds])]
@@ -371,6 +376,7 @@ export async function moveAssets(
     const room = await db.rooms.get(opts.toRoomId)
     if (!room || room.deleted || room.exerciseId !== opts.exerciseId) throw new AssetEventError('room-not-found')
     const cards = await cardsFor(opts.exerciseId, opts.tags)
+    if (cards.some(({ entry }) => !entry.roomId)) throw new AssetEventError('building-stays')
     if (cards.some(({ entry }) => entry.roomId === room.id)) throw new AssetEventError('same-room')
     await checkOrder(opts.tags, opts.exerciseId, opts.date)
 
@@ -497,6 +503,177 @@ export async function disposeAssets(
   })
 }
 
+export interface Registration {
+  assetTypeId: string
+  roomId: string
+  quantity: number
+  condition: Condition
+  brand?: string
+  model?: string
+  serialNumber?: string
+  custodian?: Custodian
+  /** For each asset; needs an approved rate for its category. */
+  cost?: number
+}
+
+/** A new asset before it is given its place; `opts.date` is when it was acquired. */
+function newEntry(opts: Common, item: Omit<Registration, 'roomId'>, type: AssetType, tag: string, now: number, record?: AssetFinancialRecord): InspectionEntry {
+  const detail: ItemDetail = {
+    tagNumber: tag,
+    brand: item.brand?.trim() ?? '',
+    model: item.model?.trim() ?? '',
+    serialNumber: item.serialNumber?.trim() ?? '',
+    photoIds: [],
+    representativePhotoIds: [],
+    condition: item.condition,
+  }
+  return {
+    id: uid('en_'),
+    exerciseId: opts.exerciseId,
+    roomId: '',
+    assetTypeId: type.id,
+    quantity: 1,
+    serialNumbers: [detail.serialNumber],
+    model: detail.model,
+    brand: detail.brand,
+    tagNumbers: [tag],
+    acceptedTagNumbers: [],
+    condition: item.condition,
+    photoIds: [],
+    itemDetails: [detail],
+    remarks: opts.note?.trim() ?? '',
+    material: '',
+    colour: '',
+    itemType: '',
+    additionalFeatures: '',
+    description: '',
+    specificPosition: '',
+    financialRecords: record ? [record] : [],
+    inspectorId: opts.actorId,
+    inspectedAt: now,
+    isUnlistedItem: false,
+    notPresent: false,
+    editHistory: [],
+    updatedAt: now,
+    deleted: false,
+    syncStatus: 'pending',
+  }
+}
+
+/** The figures of a new asset at its approved rate, or none without a cost. */
+async function costRecord(opts: Common, type: AssetType, cost: number | undefined, now: number) {
+  if (!cost || !(cost > 0)) return undefined
+  const org = await db.organizations.get(type.orgId)
+  const policy = policyForType(org, type)
+  if (!policy) return undefined
+  return (tagNumber: string): AssetFinancialRecord => ({
+    tagNumber,
+    acquisitionDate: opts.date,
+    availableForUseDate: opts.date,
+    originalCost: cost,
+    residualValue: 0,
+    ...rateFields(policy),
+    openingAccumulatedDepreciation: 0,
+    openingBalanceDate: '',
+    supplier: '',
+    invoiceNumber: '',
+    fundingSource: '',
+    notes: '',
+    updatedAt: now,
+    updatedBy: opts.actorId,
+  })
+}
+
+async function logRegistration(opts: Common, entry: InspectionEntry, tags: string[], custodian: Custodian | undefined, now: number) {
+  const assetName = await nameOf(entry)
+  await db.assetEvents.bulkAdd(
+    tags.flatMap((tagNumber) => {
+      const about = { tagNumber, entryId: entry.id, assetName, roomId: entry.roomId }
+      const registered: AssetEvent = { ...eventBase(opts, 'registered', now), ...about }
+      return custodian ? [registered, { ...eventBase({ ...opts, note: '' }, 'custodian', now + 1), ...about, custodian }] : [registered]
+    }),
+  )
+}
+
+const registerTables = () => [...tables(), db.floors, db.blocks, db.organizations]
+
+/** Registers new assets in a room, each with a tag of its own. */
+export async function registerAssets(opts: Common & Registration): Promise<{ entryId: string; tags: string[] }> {
+  checkDate(opts.date)
+  if (!Number.isInteger(opts.quantity) || opts.quantity < 1 || opts.quantity > 500) throw new AssetEventError('bad-quantity')
+  const custodian = opts.custodian ? cleanCustodian(opts.custodian) : undefined
+  return db.transaction('rw', registerTables(), async () => {
+    const [type, room] = await Promise.all([db.assetTypes.get(opts.assetTypeId), db.rooms.get(opts.roomId)])
+    if (!type || isBuildingType(type)) throw new AssetEventError('asset-not-found')
+    const floor = room ? await db.floors.get(room.floorId) : undefined
+    if (!room || room.deleted || !floor || room.exerciseId !== opts.exerciseId) throw new AssetEventError('room-not-found')
+    const blockId = room.blockId ?? floor.blockId
+    const block = blockId ? await db.blocks.get(blockId) : undefined
+    const now = Date.now()
+    const tags = await allocateTagNumbers({
+      roomId: room.id,
+      assetCode: type.code,
+      floorCode: floor.code,
+      roomCode: room.code,
+      blockCode: block?.code,
+      quantity: opts.quantity,
+    })
+    const record = await costRecord(opts, type, opts.cost, now)
+    const units = tags.map((tag) => newEntry(opts, opts, type, tag, now, record?.(tag)))
+    const card = await putIn(units, room, opts.actorId, now, false)
+    await logRegistration(opts, card, tags, custodian, now)
+    return { entryId: card.id, tags }
+  })
+}
+
+/** Registers a whole building on its block. The catalog gets a type for it the first time. */
+export async function registerBuilding(
+  opts: Common & { orgId: string; blockId: string; condition: Condition; custodian?: Custodian; cost?: number },
+): Promise<{ entryId: string; tags: string[] }> {
+  checkDate(opts.date)
+  const custodian = opts.custodian ? cleanCustodian(opts.custodian) : undefined
+  return db.transaction('rw', registerTables(), async () => {
+    const block = await db.blocks.get(opts.blockId)
+    if (!block || block.deleted || block.exerciseId !== opts.exerciseId) throw new AssetEventError('room-not-found')
+    const now = Date.now()
+    const types = await db.assetTypes.where('orgId').equals(opts.orgId).toArray()
+    let type = types.find((candidate) => candidate.active && isBuildingType(candidate))
+    if (!type) {
+      const codes = new Set(types.map((candidate) => candidate.code))
+      type = {
+        id: uid('at_'),
+        orgId: opts.orgId,
+        name: 'Building',
+        nameSw: 'Jengo',
+        code: ['BLD', 'BLDG', 'BUILD'].find((code) => !codes.has(code)) ?? 'BLDNG',
+        category: BUILDING,
+        sortOrder: types.length,
+        active: true,
+        updatedAt: now,
+        syncStatus: 'pending',
+      }
+      await db.assetTypes.add(type)
+    }
+    const [entries, events] = await Promise.all([
+      db.entries.where('exerciseId').equals(opts.exerciseId).toArray(),
+      db.assetEvents.where('exerciseId').equals(opts.exerciseId).toArray(),
+    ])
+    const used = new Set([
+      ...entries.filter((entry) => !entry.deleted).flatMap((entry) => entry.tagNumbers),
+      ...events.map((event) => event.tagNumber),
+    ])
+    let seq = 1
+    const tagAt = (n: number) => `${type!.code}-${block.code.trim().toUpperCase()}-${String(n).padStart(3, '0')}`
+    while (used.has(tagAt(seq))) seq += 1
+    const tag = tagAt(seq)
+    const record = await costRecord(opts, type, opts.cost, now)
+    const entry = { ...newEntry(opts, { ...opts, assetTypeId: type.id, quantity: 1 }, type, tag, now, record?.(tag)), blockId: block.id }
+    await db.entries.add(entry)
+    await logRegistration(opts, entry, [tag], custodian, now)
+    return { entryId: entry.id, tags: [tag] }
+  })
+}
+
 /** Takes a disposal back and returns the asset to the room it left. */
 export async function restoreAsset(opts: Common & { tag: string }): Promise<void> {
   checkDate(opts.date)
@@ -507,17 +684,23 @@ export async function restoreAsset(opts: Common & { tag: string }): Promise<void
     const disposal = activeDisposals(events).get(opts.tag)
     if (!disposal?.snapshot) throw new AssetEventError('already-restored')
     if (disposal.date > opts.date) throw new AssetEventError('out-of-order')
-    const room = await db.rooms.get(disposal.snapshot.roomId)
-    if (!room || room.deleted) throw new AssetEventError('room-not-found')
     const now = Date.now()
-    const card = await putIn([disposal.snapshot], room, opts.actorId, now)
+    let card: InspectionEntry
+    if (disposal.snapshot.roomId) {
+      const room = await db.rooms.get(disposal.snapshot.roomId)
+      if (!room || room.deleted) throw new AssetEventError('room-not-found')
+      card = await putIn([disposal.snapshot], room, opts.actorId, now)
+    } else {
+      card = { ...disposal.snapshot, id: uid('en_'), deleted: false, updatedAt: now, syncStatus: 'pending' }
+      await db.entries.put(card)
+    }
     await transferPrintedTags(disposal.entryId ?? card.id, card.id, opts.exerciseId, [opts.tag])
     await db.assetEvents.add({
       ...eventBase(opts, 'restored', now),
       tagNumber: opts.tag,
       entryId: card.id,
       assetName: disposal.assetName,
-      roomId: room.id,
+      roomId: card.roomId,
     })
   })
 }

@@ -16,6 +16,11 @@ const NAV: Array<{ to: string; key: StringKey; icon: ReactNode }> = [
     ),
   },
   {
+    to: '/assets',
+    key: 'nav.assets',
+    icon: <path d="M4 8l8-4 8 4v8l-8 4-8-4zM4 8l8 4 8-4M12 12v8" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />,
+  },
+  {
     to: '/dashboard',
     key: 'nav.dashboard',
     icon: <path d="M4 20V10m5 10V4m5 16v-7m5 7V7" strokeWidth="2" strokeLinecap="round" />,
@@ -226,7 +231,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
 
       <nav className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 backdrop-blur no-print">
         <div
-          className="mx-auto grid max-w-3xl grid-cols-5"
+          className="mx-auto grid max-w-3xl grid-cols-6"
           style={{ paddingBottom: 'var(--safe-bottom)' }}
         >
           {NAV.map((item) => {

@@ -15,7 +15,7 @@ import AssetPage from './pages/AssetPage'
 import FinanceRegisterPage from './pages/FinanceRegisterPage'
 import FinanceBulkPage from './pages/FinanceBulkPage'
 import CostTypesPage from './pages/CostTypesPage'
-import MovementsPage from './pages/MovementsPage'
+import AssetsPage from './pages/AssetsPage'
 import AssetFinancePage from './pages/AssetFinancePage'
 import { entryIdFromShort } from './lib/label-size'
 import { useSession } from './state/session'
@@ -72,7 +72,11 @@ export default function App() {
         <Route path="/e/:shortId/:item" element={<ShortLabelRedirect />} />
         <Route path="/asset/:entryId" element={<AssetPage />} />
         <Route path="/asset/:entryId/finance" element={<AssetFinancePage />} />
-        <Route path="/movements" element={<MovementsPage />} />
+        <Route path="/assets" element={<Navigate to="/assets/registration" replace />} />
+        <Route path="/assets/registration" element={<AssetsPage tab="registration" />} />
+        <Route path="/assets/movement" element={<AssetsPage tab="movement" />} />
+        <Route path="/assets/disposal" element={<AssetsPage tab="disposal" />} />
+        <Route path="/movements" element={<Navigate to="/assets/movement" replace />} />
         <Route path="/finance" element={<FinanceRegisterPage />} />
         <Route path="/finance/bulk" element={<FinanceBulkPage />} />
         <Route path="/finance/types" element={<CostTypesPage />} />

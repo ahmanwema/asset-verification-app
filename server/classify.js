@@ -15,7 +15,7 @@ const MAX_CATEGORIES = 60
 
 export const CLASSIFY_SYSTEM_PROMPT = `You classify the fixed assets of a school in Tanzania for its asset register. The category you choose sets the asset's depreciation rate.
 
-For every numbered asset type, choose the one category that fits what the item itself is. Do not go by the room it is used in: a bench or stool in a laboratory is furniture, while a microscope is laboratory equipment. Names may be misspelled, in Kiswahili, or carry a size or serial suffix; read through that. The current category was often left at a default, so treat it as a weak hint.
+For every numbered asset type, choose the one category that fits what the item itself is. Do not go by the room it is used in: a bench or stool in a laboratory is furniture, while a microscope is equipment. A computer is ICT equipment wherever it stands. Names may be misspelled, in Kiswahili, or carry a size or serial suffix; read through that. The current category was often left at a default, so treat it as a weak hint.
 
 Return every number exactly once. Confidence is from 0 to 1; use a value below 0.7 when the name is ambiguous or no category fits well.
 

@@ -10,6 +10,7 @@ import type {
   RoomStatus,
 } from '../types'
 import { CONDITIONS } from '../types'
+import { isBuildingType } from './categories'
 
 export interface RoomProgress {
   room: Room
@@ -127,7 +128,7 @@ export async function loadFloorProgress(exerciseId: string): Promise<FloorProgre
     db.assetTypes.toArray(),
   ])
 
-  const activeTypes = assetTypes.filter((a) => a.active).length
+  const activeTypes = assetTypes.filter((a) => a.active && !isBuildingType(a)).length
   const byRoom = new Map<string, InspectionEntry[]>()
   for (const e of entries) {
     const list = byRoom.get(e.roomId)
