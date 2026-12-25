@@ -2,6 +2,7 @@
  * Client-side sync against a real server process: push, pull, conflict capture
  * and photo upload, exercised through the same code the phone runs.
  */
+import { disposeAssets } from './asset-events'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { spawn, type ChildProcess } from 'node:child_process'
 import fs from 'node:fs'
@@ -296,6 +297,23 @@ describe('printed labels', () => {
     await setMeta('lastSyncAt', 0)
     expect((await syncNow()).ok).toBe(true)
     expect((await db.labelPrints.get(entry.id))?.tags).toEqual(mine?.tags)
+  })
+})
+
+describe('asset history', () => {
+  it('reaches a second device, with the last record of a disposed asset', async () => {
+    await login('admin@test.local', 'secret123')
+    const entry = await saveEntry(draft({ quantity: 2 }))
+    const [tag] = entry.tagNumbers
+    await disposeAssets({ exerciseId: entry.exerciseId, tags: [tag], date: '2026-11-20', actorId: fx.inspector.id, method: 'donated', recipient: 'Orphanage' })
+    expect((await syncNow()).ok).toBe(true)
+
+    await db.assetEvents.clear()
+    await setMeta('lastSyncAt', 0)
+    expect((await syncNow()).ok).toBe(true)
+    const [event] = await db.assetEvents.toArray()
+    expect(event).toMatchObject({ kind: 'disposed', method: 'donated', recipient: 'Orphanage', tagNumber: tag, syncStatus: 'synced' })
+    expect(event.snapshot?.tagNumbers).toEqual([tag])
   })
 })
 

@@ -1,5 +1,6 @@
 import Dexie, { type Table } from 'dexie'
 import type {
+  AssetEvent,
   AssetType,
   Block,
   Exercise,
@@ -25,6 +26,7 @@ export class AssetDB extends Dexie {
   entries!: Table<InspectionEntry, string>
   signoffs!: Table<RoomSignoff, string>
   labelPrints!: Table<LabelPrint, string>
+  assetEvents!: Table<AssetEvent, string>
   photos!: Table<Photo, string>
   meta!: Table<Meta, string>
 
@@ -128,6 +130,13 @@ export class AssetDB extends Dexie {
     // next sync starts from the beginning to collect any it missed.
     this.version(8)
       .stores({ labelPrints: 'id, exerciseId, updatedAt, syncStatus' })
+      .upgrade(async (tx) => {
+        await tx.table('meta').where('key').equals('lastSyncAt').modify({ value: 0 })
+      })
+
+    // v9 adds the history of each asset. Sync restarts for the same reason.
+    this.version(9)
+      .stores({ assetEvents: 'id, exerciseId, tagNumber, entryId, roomId, updatedAt, syncStatus' })
       .upgrade(async (tx) => {
         await tx.table('meta').where('key').equals('lastSyncAt').modify({ value: 0 })
       })

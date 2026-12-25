@@ -2,8 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../db/db'
-import { tagFromShort } from '../lib/label-size'
-import { photoBlob } from '../lib/photos'
+import { assetTimeline, custodyFrom, locateAsset, restoreAsset, today } from '../lib/asset-events'
+import { photoBlob, photosFor } from '../lib/photos'
 import { entryConditionCounts } from '../lib/queries'
 import { EDIT_FIELD_LABEL, itemDetailFor } from '../lib/entries'
 import { ensureEntryPhotos, resyncEverything } from '../lib/sync'
@@ -11,33 +11,40 @@ import { calculateDepreciation, financialRecordFor } from '../lib/depreciation'
 import { useOnline, useSession } from '../state/session'
 import { useT } from '../i18n'
 import { CONDITIONS } from '../types'
-import { CONDITION_STYLE, Card, EmptyState } from '../components/ui'
+import AssetActionSheet, { type AssetAction } from '../components/AssetActionSheet'
+import { EventRow, custodianText, describeEvent, type EventNames } from '../components/AssetTimeline'
+import { Button, CONDITION_STYLE, Card, EmptyState, Toast } from '../components/ui'
 
 export default function AssetPage() {
   const { entryId = '' } = useParams()
   const [search] = useSearchParams()
   const t = useT()
   const online = useOnline()
-  const { exercise, selectExercise, isAdmin } = useSession()
+  const { exercise, inspector, selectExercise, isAdmin, canEdit } = useSession()
+  const [action, setAction] = useState<AssetAction | null>(null)
+  const [toast, setToast] = useState<string | null>(null)
+  // The smaller labels name the item by its number within the entry.
+  const wantedTag = search.get('tag') ?? ''
+  const wantedItem = search.get('item') ?? ''
   const repairAttempt = useRef('')
   const [repairing, setRepairing] = useState(false)
 
   const data = useLiveQuery(async () => {
-    const entry = await db.entries.get(entryId)
-    if (!entry || entry.deleted) return null
+    const found = await locateAsset(entryId, wantedTag, wantedItem)
+    if (!found) return null
+    const { entry, tag, disposal } = found
     const room = await db.rooms.get(entry.roomId)
-    const [floor, assetType, entryExercise, inspectors] = await Promise.all([
+    const [floor, assetType, entryExercise, inspectors, events, rooms] = await Promise.all([
       room ? db.floors.get(room.floorId) : undefined,
       entry.assetTypeId ? db.assetTypes.get(entry.assetTypeId) : undefined,
       db.exercises.get(entry.exerciseId),
       db.inspectors.toArray(),
+      db.assetEvents.where('exerciseId').equals(entry.exerciseId).toArray(),
+      db.rooms.where('exerciseId').equals(entry.exerciseId).toArray(),
     ])
     const organization = entryExercise ? await db.organizations.get(entryExercise.orgId) : undefined
-    return { entry, room, floor, assetType, entryExercise, organization, inspectors }
-  }, [entryId])
-
-  // The smaller labels name the item by its number within the entry.
-  const requestedTag = search.get('tag') ?? tagFromShort(data?.entry.tagNumbers ?? [], search.get('item') ?? '') ?? ''
+    return { entry, tag, disposal, room, floor, assetType, entryExercise, organization, inspectors, events, rooms }
+  }, [entryId, wantedTag, wantedItem])
 
   // A phone opening a QR for the first time may not hold this entry yet. Pull
   // the authenticated organization's records once; the live query above will
@@ -56,24 +63,24 @@ export default function AssetPage() {
 
   useEffect(() => {
     if (!data?.entry) return
-    void ensureEntryPhotos(data.entry.id)
+    void ensureEntryPhotos(data.entry)
   }, [data?.entry.id])
 
   const photos = useLiveQuery(
-    async () => (data?.entry ? db.photos.where('entryId').equals(data.entry.id).toArray() : []),
-    [data?.entry.id],
+    async () => (data?.entry ? photosFor(data.entry) : []),
+    [data?.entry],
   )
   const photoUrls = useMemo(() => {
     const entry = data?.entry
     let visiblePhotos = photos ?? []
     if (entry?.itemDetails && entry.itemDetails.length > 0) {
-      const tag = entry.tagNumbers.includes(requestedTag) ? requestedTag : entry.tagNumbers[0]
+      const tag = data?.tag
       const detail = tag ? itemDetailFor(entry, tag, entry.tagNumbers.indexOf(tag)) : undefined
       const allowed = new Set([...(detail?.photoIds ?? []), ...(detail?.representativePhotoIds ?? [])])
       visiblePhotos = visiblePhotos.filter((photo) => allowed.has(photo.id))
     }
     return visiblePhotos.map((photo) => ({ id: photo.id, url: URL.createObjectURL(photoBlob(photo)) }))
-  }, [photos, data?.entry, requestedTag])
+  }, [photos, data?.entry, data?.tag])
   useEffect(() => () => photoUrls.forEach((photo) => URL.revokeObjectURL(photo.url)), [photoUrls])
 
   if (data === undefined || repairing) {
@@ -90,18 +97,42 @@ export default function AssetPage() {
     )
   }
 
-  const { entry, room, floor, assetType, entryExercise, organization, inspectors } = data
+  const { entry, tag, disposal, room, floor, assetType, entryExercise, organization, inspectors, events, rooms } = data
   const whoById = new Map(inspectors.map((person) => [person.id, person.name]))
   const description = entry.isUnlistedItem
     ? (entry.unlistedItemName ?? t('entry.unlisted'))
     : (assetType?.name ?? t('asset.unknown'))
-  const tag = entry.tagNumbers.includes(requestedTag) ? requestedTag : (entry.tagNumbers[0] ?? requestedTag)
   const tagIndex = entry.tagNumbers.indexOf(tag)
   const itemDetail = itemDetailFor(entry, tag, tagIndex)
   const serial = itemDetail.serialNumber
-  const conditionCounts = entryConditionCounts(entry)
+  const conditionCounts = itemDetail.condition ? { [itemDetail.condition]: 1 } : entryConditionCounts(entry)
+  const names: EventNames = {
+    room: (id) => rooms.find((candidate) => candidate.id === id)?.name ?? '—',
+    person: (id) => whoById.get(id) ?? t('common.inspector'),
+  }
+  const timeline = assetTimeline(tag, entry.roomId, events).reverse()
+  const custody = custodyFrom(events)
+  const ownCustodian = custody.own(tag)
+  const custodian = custody.of(tag, entry.roomId)
+  const canAct = canEdit && !disposal && entry.tagNumbers.includes(tag)
+
+  function flash(message: string) {
+    setToast(message)
+    setTimeout(() => setToast(null), 1800)
+  }
+
+  async function restore() {
+    if (!inspector || !window.confirm(t('ev.restoreConfirm'))) return
+    try {
+      await restoreAsset({ exerciseId: entry.exerciseId, tag, date: today(), actorId: inspector.id })
+      flash(t('ev.saved'))
+    } catch {
+      flash(t('ev.error.failed'))
+    }
+  }
   const financialRecord = financialRecordFor(entry, tag)
-  const financial = calculateDepreciation(financialRecord, entryExercise?.date ?? new Date().toISOString().slice(0, 10))
+  const financialDate = disposal?.date ?? entryExercise?.date ?? today()
+  const financial = calculateDepreciation(financialRecord, financialDate)
   const details = [
     [t('entry.serial'), serial],
     [t('entry.brand'), itemDetail.brand],
@@ -128,6 +159,34 @@ export default function AssetPage() {
         </div>
       </div>
 
+      {disposal && (
+        <div className="space-y-2 rounded-2xl border border-red-200 bg-red-50 p-4 text-sm text-red-900">
+          <p className="font-bold">{t('ev.isDisposed', { how: describeEvent(disposal, t, names).title, date: disposal.date })}</p>
+          <p className="text-xs">{t('ev.isDisposedHint')}</p>
+          {isAdmin && canEdit && (
+            <Button variant="secondary" onClick={() => void restore()}>{t('ev.restore')}</Button>
+          )}
+        </div>
+      )}
+
+      <Card className="space-y-3 p-4">
+        <div>
+          <p className="text-[11px] font-bold uppercase tracking-wide text-slate-500">{t('ev.custodian')}</p>
+          <p className={`mt-0.5 font-semibold ${custodian ? 'text-slate-900' : 'text-amber-700'}`}>
+            {custodian ? custodianText(custodian) : t('ev.noCustodian')}
+          </p>
+          {custodian && !ownCustodian && <p className="text-xs text-slate-500">{t('ev.fromRoom')}</p>}
+        </div>
+        {canAct && (
+          <div className="grid grid-cols-2 gap-2">
+            <Button className="px-2 text-sm" onClick={() => setAction('move')}>{t('ev.action.move')}</Button>
+            <Button className="px-2 text-sm" variant="secondary" onClick={() => setAction('custodian')}>{t('ev.action.custodian')}</Button>
+            <Button className="px-2 text-sm" variant="secondary" onClick={() => setAction('condition')}>{t('ev.action.condition')}</Button>
+            {isAdmin && <Button className="px-2 text-sm" variant="danger" onClick={() => setAction('dispose')}>{t('ev.action.dispose')}</Button>}
+          </div>
+        )}
+      </Card>
+
       <Card className="space-y-3 p-4">
         <div className="grid grid-cols-2 gap-3 text-sm">
           <Info label={t('common.floor')} value={floor?.name ?? '—'} />
@@ -152,6 +211,11 @@ export default function AssetPage() {
 
       <Card className="p-4">
         <h2 className="text-sm font-bold uppercase tracking-wide text-slate-600">{t('history.itemTitle')}</h2>
+        {timeline.length > 0 && (
+          <ol className="mt-3 space-y-4">
+            {timeline.map((item) => <EventRow key={item.event.id} item={item} names={names} />)}
+          </ol>
+        )}
         <div className="mt-3 border-l-2 border-brand-100 pl-3">
           <p className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
             {t('history.recordedBy')}
@@ -169,11 +233,14 @@ export default function AssetPage() {
             {[...(entry.editHistory ?? [])].reverse().map((change, index) => (
               <li key={`${change.editedAt}-${change.field}-${index}`} className="border-l-2 border-slate-200 pl-3 text-xs">
                 <p className="font-bold text-slate-700">{EDIT_FIELD_LABEL[change.field] ?? change.field}</p>
-                <p className="mt-0.5 text-slate-600">
-                  <span className="text-slate-400 line-through">{change.oldValue || '—'}</span>
-                  <span aria-hidden="true"> → </span>
-                  <span className="font-semibold text-slate-900">{change.newValue || '—'}</span>
-                </p>
+                {/* Costs are logged as whole records, which only a program can read. */}
+                {!/^[[{]/.test(change.newValue || change.oldValue) && (
+                  <p className="mt-0.5 text-slate-600">
+                    <span className="text-slate-400 line-through">{change.oldValue || '—'}</span>
+                    <span aria-hidden="true"> → </span>
+                    <span className="font-semibold text-slate-900">{change.newValue || '—'}</span>
+                  </p>
+                )}
                 <p className="mt-0.5 text-[11px] text-slate-400">
                   {t('history.editedBy')}: {whoById.get(change.editedBy) ?? t('common.inspector')} ·{' '}
                   {new Date(change.editedAt).toLocaleString()}
@@ -190,12 +257,14 @@ export default function AssetPage() {
             <div>
               <h2 className="text-sm font-bold uppercase tracking-wide text-slate-600">{t('finance.assetDetails')}</h2>
               <p className="text-xs text-slate-500">
-                {financial.complete ? t('finance.asAt', { date: entryExercise?.date ?? '' }) : t('finance.notCaptured')}
+                {financial.complete ? t('finance.asAt', { date: financialDate }) : t('finance.notCaptured')}
               </p>
             </div>
-            <Link to={`/asset/${entry.id}/finance?tag=${encodeURIComponent(tag)}`} className="btn-secondary shrink-0 px-3">
-              {financial.complete ? t('reports.view') : t('finance.addDetails')}
-            </Link>
+            {!disposal && (
+              <Link to={`/asset/${entry.id}/finance?tag=${encodeURIComponent(tag)}`} className="btn-secondary shrink-0 px-3">
+                {financial.complete ? t('reports.view') : t('finance.addDetails')}
+              </Link>
+            )}
           </div>
           {financial.complete && financialRecord && (
             <div className="grid grid-cols-2 gap-3 border-t border-slate-100 pt-3 text-sm sm:grid-cols-4">
@@ -237,6 +306,22 @@ export default function AssetPage() {
       )}
 
       {entryExercise && <p className="text-center text-xs text-slate-400">{entryExercise.name}</p>}
+
+      {action && inspector && (
+        <AssetActionSheet
+          action={action}
+          exerciseId={entry.exerciseId}
+          actorId={inspector.id}
+          tags={[tag]}
+          current={action === 'custodian' ? ownCustodian : undefined}
+          onClose={() => setAction(null)}
+          onDone={() => {
+            setAction(null)
+            flash(t('ev.saved'))
+          }}
+        />
+      )}
+      <Toast message={toast} />
     </div>
   )
 }

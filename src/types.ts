@@ -142,6 +142,57 @@ export interface EditRecord {
   editedAt: number
 }
 
+/** The person who answers for an asset or a room. Need not have an account. */
+export interface Custodian {
+  name: string
+  title?: string
+  phone?: string
+}
+
+export type AssetEventKind = 'moved' | 'custodian' | 'condition' | 'disposed' | 'restored'
+export type ConditionCause = 'wear' | 'damage' | 'fire' | 'repair' | 'other'
+export type DisposalMethod = 'sold' | 'donated' | 'burnt' | 'worn' | 'lost' | 'other'
+
+/**
+ * One thing that happened to an asset. Events are added, never edited, so two
+ * phones working offline cannot overwrite each other's history.
+ */
+export interface AssetEvent {
+  id: string
+  exerciseId: string
+  kind: AssetEventKind
+  /** The asset. Absent when a custodian is named for a whole room. */
+  tagNumber?: string
+  /** The entry the asset was in at the time; a printed label may name it. */
+  entryId?: string
+  assetName?: string
+  /** Day it happened, ISO yyyy-mm-dd; `createdAt` is when it was written down. */
+  date: string
+  roomId?: string
+  fromRoomId?: string
+  toRoomId?: string
+  /** Set by the "Move items" correction, where nothing physically moved. */
+  correction?: boolean
+  /** Absent on a custodian event that ends a custody. */
+  custodian?: Custodian
+  cause?: ConditionCause
+  fromCondition?: Condition
+  toCondition?: Condition
+  method?: DisposalMethod
+  /** Money received for this one asset. */
+  proceeds?: number
+  recipient?: string
+  reference?: string
+  approvedBy: string
+  note: string
+  /** The asset's last record, as an entry of one item. */
+  snapshot?: InspectionEntry
+  actorId: string
+  createdAt: number
+  updatedAt: number
+  syncStatus: SyncStatus
+}
+
 /** Counts per condition; used when quantity > 1 and items differ. */
 export type ConditionBreakdown = Partial<Record<Condition, number>>
 
@@ -244,6 +295,8 @@ export interface ItemDetail {
   photoIds: string[]
   /** Shared make/model photos, explicitly labelled as representative. */
   representativePhotoIds: string[]
+  /** Known once an event was recorded for this item; see `itemConditions`. */
+  condition?: Condition
 }
 
 export interface RoomSignoff {

@@ -14,6 +14,7 @@ export const SYNC_TABLES = [
   'entries',
   'signoffs',
   'labelPrints',
+  'assetEvents',
 ] as const
 
 export type SyncTable = (typeof SYNC_TABLES)[number]
@@ -186,6 +187,7 @@ async function clearCachedTenant(): Promise<void> {
     db.entries,
     db.signoffs,
     db.labelPrints,
+    db.assetEvents,
     db.photos,
   ]
   await db.transaction('rw', tables, async () => {
@@ -842,10 +844,11 @@ export async function joinWithInvite(input: {
  * Returns the number newly stored. Failures are silent by design: a missing
  * photo is a blank space, never a blocked screen.
  */
-export async function ensureEntryPhotos(entryId: string): Promise<number> {
-  const entry = await db.entries.get(entryId)
+export async function ensureEntryPhotos(target: string | InspectionEntry): Promise<number> {
+  // A disposed asset is no longer an entry; its last record is passed instead.
+  const entry = typeof target === 'string' ? await db.entries.get(target) : target
   if (!entry || entry.photoIds.length === 0) return 0
-  return fetchMissingPhotos(entry.photoIds, entryId, entry.exerciseId)
+  return fetchMissingPhotos(entry.photoIds, entry.id, entry.exerciseId)
 }
 
 /**

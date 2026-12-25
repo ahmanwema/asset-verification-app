@@ -14,7 +14,7 @@ import {
 } from '../lib/labels'
 import { setLabelsPrinted } from '../lib/label-prints'
 import { WHOLE_EXERCISE, labelInScope, type LabelScopeChoice } from '../lib/label-scope'
-import { photoBlob } from '../lib/photos'
+import { photoBlob, photosFor } from '../lib/photos'
 import { reissueTagsWithAssetCode } from '../lib/tags'
 import {
   changeSelectedAssetNames,
@@ -1246,8 +1246,8 @@ function LabelPhotoSheet({
   useEffect(() => setZoomedPhoto(null), [label?.entryId, label?.tag])
 
   const photos = useLiveQuery(
-    async () => (label ? db.photos.where('entryId').equals(label.entryId).toArray() : []),
-    [label?.entryId],
+    async () => (label ? photosFor({ id: label.entryId, photoIds: label.photoIds }) : []),
+    [label?.entryId, label?.tag],
   )
 
   const urls = useMemo(

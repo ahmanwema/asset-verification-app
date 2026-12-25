@@ -17,6 +17,8 @@ const TITLES: Record<ReportKind, StringKey> = {
   condition: 'reports.condition',
   variance: 'reports.variance',
   tags: 'reports.tags',
+  history: 'reports.history',
+  disposals: 'reports.disposals',
   editlog: 'reports.editlog',
 }
 
@@ -62,6 +64,8 @@ export default function ReportViewPage() {
     if (reportKind === 'condition') return bundle.condition
     if (reportKind === 'variance') return bundle.variance
     if (reportKind === 'tags') return bundle.tags
+    if (reportKind === 'history') return bundle.history
+    if (reportKind === 'disposals') return bundle.disposals
     if (reportKind === 'editlog') return bundle.editLog
     return bundle.register
   }, [bundle, reportKind])

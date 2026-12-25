@@ -22,6 +22,9 @@ import {
   Toast,
 } from '../components/ui'
 import { CONDITIONS, type Condition, type InspectionEntry } from '../types'
+import AssetActionSheet from '../components/AssetActionSheet'
+import { custodianText } from '../components/AssetTimeline'
+import { custodyFrom } from '../lib/asset-events'
 
 export default function RoomPage() {
   const { roomId = '' } = useParams()
@@ -36,6 +39,7 @@ export default function RoomPage() {
   const [toPrint, setToPrint] = useState<LabelSheet | null>(null)
   const [assetSearch, setAssetSearch] = useState('')
   const [moveSheet, setMoveSheet] = useState(false)
+  const [custodianSheet, setCustodianSheet] = useState(false)
   const [moveEntryIds, setMoveEntryIds] = useState<Set<string>>(new Set())
   const [moveTargetRoomId, setMoveTargetRoomId] = useState('')
   const [moveTargetBlockId, setMoveTargetBlockId] = useState('')
@@ -49,7 +53,7 @@ export default function RoomPage() {
   const data = useLiveQuery(async () => {
     const room = await db.rooms.get(roomId)
     if (!room || room.deleted) return null
-    const [floor, allAssetTypes, entries, signoff, inspectors, rooms, floors, blocks] = await Promise.all([
+    const [floor, allAssetTypes, entries, signoff, inspectors, rooms, floors, blocks, roomEvents] = await Promise.all([
       db.floors.get(room.floorId),
       db.assetTypes.orderBy('sortOrder').toArray(),
       db.entries.where('roomId').equals(roomId).toArray(),
@@ -58,12 +62,14 @@ export default function RoomPage() {
       db.rooms.where('exerciseId').equals(room.exerciseId).toArray(),
       db.floors.where('exerciseId').equals(room.exerciseId).toArray(),
       db.blocks.where('exerciseId').equals(room.exerciseId).toArray(),
+      db.assetEvents.where('roomId').equals(roomId).toArray(),
     ])
     const liveEntries = entries.filter((e) => !e.deleted)
     const prints = await db.labelPrints.bulkGet(liveEntries.map((e) => e.id))
     return {
       room,
       floor,
+      custodian: custodyFrom(roomEvents).room(roomId),
       assetTypes: allAssetTypes.filter((a) => a.active),
       allAssetTypes,
       entries: liveEntries,
@@ -87,7 +93,7 @@ export default function RoomPage() {
   if (data === undefined) return <p className="text-sm text-slate-500">{t('common.loading')}</p>
   if (data === null) return <EmptyState title={t('common.empty')} />
 
-  const { room, floor, assetTypes, allAssetTypes, entries, signoff, inspectors, rooms, floors, blocks, unprinted } = data
+  const { room, floor, custodian, assetTypes, allAssetTypes, entries, signoff, inspectors, rooms, floors, blocks, unprinted } = data
   const byType = new Map(entries.filter((e) => !e.isUnlistedItem).map((e) => [e.assetTypeId, e]))
   const unlisted = entries.filter((e) => e.isUnlistedItem)
   const checked = byType.size
@@ -289,6 +295,20 @@ export default function RoomPage() {
         </div>
       </Card>
 
+      <Card className="flex items-center gap-3 px-4 py-3">
+        <div className="min-w-0 flex-1">
+          <p className="text-[11px] font-bold uppercase tracking-wide text-slate-500">{t('ev.roomCustodian')}</p>
+          <p className={`text-sm font-semibold ${custodian ? 'text-slate-900' : 'text-amber-700'}`}>
+            {custodian ? custodianText(custodian) : t('ev.noCustodian')}
+          </p>
+        </div>
+        {canEdit && (
+          <Button variant="secondary" className="shrink-0 px-3" onClick={() => setCustodianSheet(true)}>
+            {custodian ? t('ev.change') : t('ev.assign')}
+          </Button>
+        )}
+      </Card>
+
       <div
         data-testid="room-list-heading"
         className="sticky top-[49px] z-20 -mx-3 border-y border-slate-200 bg-slate-100/95 px-3 py-2 shadow-sm backdrop-blur"
@@ -377,6 +397,12 @@ export default function RoomPage() {
       )}
 
       <div className="space-y-2 pt-2">
+        {tagCount > 0 && (
+          <Button variant="secondary" full onClick={() => navigate(`/movements?room=${encodeURIComponent(room.id)}`)}>
+            {t('ev.title')}
+          </Button>
+        )}
+
         {inspector?.role === 'admin' && canEdit && entries.length > 0 && (
           <Button variant="secondary" full onClick={openMoveItems} disabled={busy}>
             {t('room.moveItems')}
@@ -398,6 +424,21 @@ export default function RoomPage() {
             </Button>
           ))}
       </div>
+
+      {custodianSheet && inspector && (
+        <AssetActionSheet
+          action="custodian"
+          exerciseId={room.exerciseId}
+          actorId={inspector.id}
+          roomId={room.id}
+          current={custodian}
+          onClose={() => setCustodianSheet(false)}
+          onDone={() => {
+            setCustodianSheet(false)
+            flash(t('ev.saved'))
+          }}
+        />
+      )}
 
       <Sheet open={moveSheet} onClose={() => setMoveSheet(false)} title={t('room.moveItems')}>
         <div className="max-h-[calc(100dvh-7rem)] space-y-4 overflow-y-auto pr-1">
