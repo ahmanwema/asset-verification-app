@@ -63,7 +63,7 @@ Inspector: Sign in → Floor → Room → checklist of all 16 asset types
    ↓
 Leader:    Dashboard → live progress, condition breakdown, room map
    ↓
-Output:    Reports → 5 Excel reports · Labels → printable QR tags
+Output:    Reports → Excel reports · Labels → printable QR tags
 ```
 
 ### Tag numbers
@@ -192,6 +192,31 @@ so one much-edited item cannot slow every sync on a weak connection.
 Entries recorded before this existed keep working: the Dexie v3 migration gives
 them an empty log rather than inventing records for changes nobody wrote down.
 
+### Custodians, movement and asset history
+
+**Asset movement** (from Inspect, a room, or Reports) lists every tagged asset with
+its room and custodian. Choose one or many, then:
+
+- **Move to a room** — the asset leaves its card and joins the card of its kind in
+  the new room, keeping its tag, photos, serial, cost and printed mark. Its old QR
+  label still opens it.
+- **Set custodian** — who answers for the asset. A room can have a custodian too,
+  who answers for everything in it without one of its own.
+- **Wear, damage, repair** — what happened, and the condition it left the asset in.
+- **Dispose** (admin) — sold, given as charity, burnt, worn out or lost, with buyer,
+  amount and approval. The asset leaves its room's count and depreciation stops that
+  day; an admin can reverse it.
+
+Each asset's page shows all of this as its history. Events live in their own table,
+`assetEvents`, and are only ever added ([`src/lib/asset-events.ts`](src/lib/asset-events.ts)),
+so two phones working offline cannot overwrite each other's. The current custodian
+and whether an asset is disposed are worked out from the events. A tag with a
+history is never issued again.
+
+Moving an asset here does not reopen a signed-off room: the sign-off states what was
+there that day. **Move items** in a room is still the way to correct a card recorded
+in the wrong room, and is written into the history as a correction.
+
 ---
 
 ## Offline behaviour
@@ -235,6 +260,8 @@ sheet with the exercise metadata.
 | Condition report | Fair / Poor / Unserviceable only, Unserviceable first, with position and the full physical description so a repair team can find and recognise the item |
 | Variance report | Expected but not found, unlisted items found, rooms never inspected |
 | Tag number register | Every issued tag in sequence, with a Printed column for the label run |
+| Asset history | Every movement, custodian, condition change and disposal, newest first |
+| Disposals | Assets sold, donated, burnt or lost: cost, book value on the day, proceeds, gain or loss |
 | Edit log | Every field changed after an item was first recorded: old value, new value, who, when |
 
 ## Labels

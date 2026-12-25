@@ -1,8 +1,9 @@
 import type * as XLSXTypes from 'xlsx'
 import { db } from '../db/db'
 import { EDIT_FIELD_LABEL, itemDetailFor } from './entries'
-import { entryConditionCounts } from './queries'
-import type { Condition, InspectionEntry } from '../types'
+import { activeDisposals, byTime, custodyFrom, disposedAfter } from './asset-events'
+import { entryConditionCounts, itemConditions } from './queries'
+import type { AssetEvent, Condition, Custodian, DisposalMethod, InspectionEntry } from '../types'
 import { CONDITIONS } from '../types'
 import { calculateDepreciation, financialRecordFor } from './depreciation'
 import type { AssetFinancialRecord } from '../types'
@@ -26,12 +27,35 @@ function methodLabel(record: AssetFinancialRecord | undefined): string {
   return record ? (METHOD_LABEL[record.depreciationMethod] ?? record.depreciationMethod) : ''
 }
 
+const METHOD_OF_DISPOSAL: Record<DisposalMethod, string> = {
+  sold: 'Sold',
+  donated: 'Donated / charity',
+  burnt: 'Destroyed by fire',
+  worn: 'Worn out / scrapped',
+  lost: 'Lost or stolen',
+  other: 'Other',
+}
+
+const CAUSE_LABEL = { wear: 'Worn', damage: 'Damaged', fire: 'Damaged by fire', repair: 'Repaired', other: 'Condition changed' }
+
+function personLabel(custodian: Custodian | undefined): string {
+  return [custodian?.name, custodian?.title].filter(Boolean).join(', ')
+}
+
+function eventLabel(event: AssetEvent): string {
+  if (event.kind === 'moved') return event.correction ? 'Location corrected' : 'Moved'
+  if (event.kind === 'custodian') return event.custodian ? 'Custodian assigned' : 'Custodian ended'
+  if (event.kind === 'condition') return CAUSE_LABEL[event.cause ?? 'other']
+  if (event.kind === 'restored') return 'Disposal reversed'
+  return `Disposed: ${METHOD_OF_DISPOSAL[event.method ?? 'other']}`
+}
+
 const MONTH_END_LABEL = [
   '', '31 January', '28/29 February', '31 March', '30 April', '31 May', '30 June',
   '31 July', '31 August', '30 September', '31 October', '30 November', '31 December',
 ]
 
-export type ReportKind = 'register' | 'depreciation' | 'rooms' | 'condition' | 'variance' | 'tags' | 'editlog'
+export type ReportKind = 'register' | 'depreciation' | 'rooms' | 'condition' | 'variance' | 'tags' | 'history' | 'disposals' | 'editlog'
 
 export interface ReportBundle {
   meta: {
@@ -54,6 +78,9 @@ export interface ReportBundle {
   condition: Array<Record<string, string | number>>
   variance: Array<Record<string, string | number>>
   tags: Array<Record<string, string | number>>
+  /** Movements, custodians, condition changes and disposals, newest first. */
+  history: Array<Record<string, string | number>>
+  disposals: Array<Record<string, string | number>>
   editLog: Array<Record<string, string | number>>
 }
 
@@ -86,7 +113,7 @@ export async function buildReportBundle(
   exerciseId: string,
   options?: { asOfDate?: string },
 ): Promise<ReportBundle> {
-  const [exercise, blocks, floors, rooms, assetTypes, inspectors, entriesRaw, signoffs, orgs] = await Promise.all([
+  const [exercise, blocks, floors, rooms, assetTypes, inspectors, entriesRaw, signoffs, orgs, events] = await Promise.all([
     db.exercises.get(exerciseId),
     db.blocks.where('exerciseId').equals(exerciseId).toArray().then((rows) => rows.filter((block) => !block.deleted)),
     db.floors
@@ -104,7 +131,9 @@ export async function buildReportBundle(
     db.entries.where('exerciseId').equals(exerciseId).toArray(),
     db.signoffs.where('exerciseId').equals(exerciseId).toArray(),
     db.organizations.toArray(),
+    db.assetEvents.where('exerciseId').equals(exerciseId).toArray(),
   ])
+  const custody = custodyFrom(events)
 
   const org = orgs.find((o) => o.id === exercise?.orgId)
   // Counting happened on the exercise date; the accounts are read at a
@@ -159,10 +188,7 @@ export async function buildReportBundle(
     if (e.notPresent || e.quantity === 0) continue
     const loc = locationOf(e.roomId)
     const at = typeById.get(e.assetTypeId ?? '')
-    const counts = entryConditionCounts(e)
-    // Expand the breakdown into a per-item condition list, worst first.
-    const perItem: Condition[] = []
-    for (const c of CONDITIONS) for (let i = 0; i < (counts[c] ?? 0); i += 1) perItem.push(c)
+    const perItem = itemConditions(e)
     const tags = e.tagNumbers.length > 0 ? e.tagNumbers : Array.from({ length: e.quantity }, () => '')
 
     tags.forEach((tag, i) => {
@@ -177,6 +203,7 @@ export async function buildReportBundle(
         Block: loc.blockName,
         Floor: loc.floorName,
         Room: loc.roomName,
+        Custodian: personLabel(custody.of(tag, e.roomId)),
         'Serial Number': detail.serialNumber || 'N/A',
         Brand: detail.brand,
         Model: detail.model,
@@ -209,7 +236,11 @@ export async function buildReportBundle(
 
   // --- Depreciation schedule: one accounting row per tagged asset ---------
   const depreciation: Array<Record<string, string | number>> = []
-  for (const e of sorted) {
+  const held = [
+    ...sorted.map((entry) => ({ entry, disposal: undefined })),
+    ...disposedAfter(events, asOfDate),
+  ]
+  for (const { entry: e, disposal } of held) {
     if (e.notPresent || e.quantity === 0) continue
     const loc = locationOf(e.roomId)
     e.tagNumbers.forEach((tag, index) => {
@@ -241,6 +272,7 @@ export async function buildReportBundle(
         'Invoice / Reference': finance?.invoiceNumber ?? '',
         'Funding Source': finance?.fundingSource ?? '',
         Status: result.complete ? 'Complete' : 'Financial details missing',
+        'Disposed On': disposal?.date ?? '',
         Notes: finance?.notes ?? '',
       })
     })
@@ -461,6 +493,57 @@ export async function buildReportBundle(
   editRows.sort((a, b) => b.ts - a.ts)
   const editLog = editRows.map((r) => r.row)
 
+  // --- History of the assets ----------------------------------------------
+  const roomLabel = (id?: string) => {
+    if (!id) return ''
+    const loc = locationOf(id)
+    return [loc.blockName, loc.floorName, loc.roomName].filter(Boolean).join(' / ')
+  }
+  const history = [...events].sort(byTime).reverse().map((event) => ({
+    Date: event.date,
+    'Tag Number': event.tagNumber ?? '',
+    'Asset Description': event.tagNumber ? (event.assetName ?? '') : 'Whole room',
+    Event: eventLabel(event),
+    'From Room': roomLabel(event.fromRoomId),
+    'To Room': roomLabel(event.toRoomId),
+    Room: roomLabel(event.roomId),
+    Custodian: personLabel(event.custodian),
+    'Condition Before': event.fromCondition ? CONDITION_LABEL[event.fromCondition] : '',
+    'Condition After': event.toCondition ? CONDITION_LABEL[event.toCondition] : '',
+    'Received By / Buyer': event.recipient ?? '',
+    'Proceeds (TZS)': event.proceeds || '',
+    Reference: event.reference ?? '',
+    'Approved By': event.approvedBy,
+    Notes: event.note,
+    'Recorded By': whoById.get(event.actorId)?.name ?? '',
+    'Recorded At': fmtDate(event.createdAt),
+  }))
+
+  const round = (value: number) => Math.round(value * 100) / 100
+  const disposals = [...activeDisposals(events).values()].sort(byTime).reverse().map((event) => {
+    const finance = event.snapshot && event.tagNumber ? financialRecordFor(event.snapshot, event.tagNumber) : undefined
+    // Depreciation stops on the day the asset left.
+    const result = calculateDepreciation(finance, event.date, fiscalYearEndMonth)
+    return {
+      'Disposal Date': event.date,
+      'Tag Number': event.tagNumber ?? '',
+      'Asset Description': event.assetName ?? '',
+      Category: typeById.get(event.snapshot?.assetTypeId ?? '')?.category ?? '',
+      Method: METHOD_OF_DISPOSAL[event.method ?? 'other'],
+      'Last Room': roomLabel(event.roomId),
+      'Received By / Buyer': event.recipient ?? '',
+      Reference: event.reference ?? '',
+      'Approved By': event.approvedBy,
+      'Original Cost (TZS)': finance?.originalCost ?? '',
+      'Accumulated Depreciation (TZS)': result.complete ? round(result.accumulatedDepreciation) : '',
+      'Net Book Value (TZS)': result.complete ? round(result.carryingAmount) : '',
+      'Proceeds (TZS)': event.proceeds ?? 0,
+      'Gain / Loss (TZS)': result.complete ? round((event.proceeds ?? 0) - result.carryingAmount) : '',
+      Notes: event.note,
+      'Recorded By': whoById.get(event.actorId)?.name ?? '',
+    }
+  })
+
   const conditionTotals = entries.reduce(
     (acc, e) => {
       const counts = entryConditionCounts(e)
@@ -498,6 +581,7 @@ export async function buildReportBundle(
     { Metric: 'Expected but not found', Value: entries.filter((e) => e.notPresent).length },
     { Metric: 'Unlisted items found', Value: entries.filter((e) => e.isUnlistedItem).length },
     { Metric: 'Entries pre-filled by photo recognition', Value: entries.filter((e) => e.aiAssisted).length },
+    { Metric: 'Assets disposed', Value: disposals.length },
     { Metric: 'Field changes logged', Value: editLog.length },
   ]
 
@@ -521,6 +605,8 @@ export async function buildReportBundle(
     condition,
     variance,
     tags,
+    history,
+    disposals,
     editLog,
   }
 }
@@ -562,6 +648,8 @@ const SHEETS: Record<ReportKind, { name: string; suffix: string }> = {
   condition: { name: 'Condition Report', suffix: 'Condition-Report' },
   variance: { name: 'Variance Report', suffix: 'Variance-Report' },
   tags: { name: 'Tag Register', suffix: 'Tag-Register' },
+  history: { name: 'Asset History', suffix: 'Asset-History' },
+  disposals: { name: 'Disposals', suffix: 'Disposals' },
   editlog: { name: 'Edit Log', suffix: 'Edit-Log' },
 }
 
@@ -588,7 +676,11 @@ export async function exportReport(
             ? bundle.variance
             : kind === 'tags'
               ? bundle.tags
-              : bundle.editLog
+              : kind === 'history'
+                ? bundle.history
+                : kind === 'disposals'
+                  ? bundle.disposals
+                  : bundle.editLog
 
   const placeholder = kind === 'editlog' ? 'No edits recorded' : 'Nothing recorded yet'
   XLSX.utils.book_append_sheet(wb, sheetFrom(XLSX, rows, placeholder), SHEETS[kind].name)
@@ -611,6 +703,8 @@ export async function exportFullWorkbook(exerciseId: string, options?: { asOfDat
   XLSX.utils.book_append_sheet(wb, sheetFrom(XLSX, bundle.condition, 'No items need attention'), 'Condition Report')
   XLSX.utils.book_append_sheet(wb, sheetFrom(XLSX, bundle.variance, 'No variances'), 'Variance Report')
   XLSX.utils.book_append_sheet(wb, sheetFrom(XLSX, bundle.tags, 'No tags issued'), 'Tag Register')
+  XLSX.utils.book_append_sheet(wb, sheetFrom(XLSX, bundle.history, 'No events recorded'), 'Asset History')
+  XLSX.utils.book_append_sheet(wb, sheetFrom(XLSX, bundle.disposals, 'No disposals'), 'Disposals')
   XLSX.utils.book_append_sheet(wb, sheetFrom(XLSX, bundle.editLog, 'No edits recorded'), 'Edit Log')
   XLSX.writeFile(wb, fileName(bundle, 'Verification-Workbook'))
   return bundle.register.length

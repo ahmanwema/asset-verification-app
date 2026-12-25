@@ -44,6 +44,23 @@ export function entryConditionCounts(entry: InspectionEntry): ConditionBreakdown
   return { [entry.condition]: entry.quantity }
 }
 
+/**
+ * The condition of each item of an entry, in tag order. An entry only counts
+ * how many are in each condition, so items not named by an event are given
+ * what is left, worst first.
+ */
+export function itemConditions(entry: InspectionEntry): Condition[] {
+  const left = { ...entryConditionCounts(entry) }
+  const known = entry.tagNumbers.map((tag) => {
+    const condition = entry.itemDetails?.find((detail) => detail.tagNumber === tag)?.condition
+    if (!condition || !left[condition]) return undefined
+    left[condition] = left[condition]! - 1
+    return condition
+  })
+  const rest = [...CONDITIONS].reverse().flatMap((c) => Array.from({ length: left[c] ?? 0 }, () => c))
+  return known.map((condition) => condition ?? rest.shift() ?? entry.condition)
+}
+
 export function emptyConditionTotals(): ConditionTotals {
   return { G: 0, F: 0, P: 0, U: 0, total: 0 }
 }

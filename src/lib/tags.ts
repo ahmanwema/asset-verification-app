@@ -110,6 +110,7 @@ export async function allocateTagNumbers(opts: {
   if (quantity <= 0) return []
 
   const entries = await db.entries.where('roomId').equals(roomId).toArray()
+  const taken = await tagsInUseElsewhere(roomId)
   const used = new Set<number>()
   let keep: string[] = []
   const requested = keepTagNumbers ? new Set(keepTagNumbers) : null
@@ -130,11 +131,29 @@ export async function allocateTagNumbers(opts: {
   let seq = 1
   while (out.length < quantity) {
     const candidate = formatTag(assetCode, floorCode, roomCode, seq, blockCode)
-    if (!used.has(seq) && !out.includes(candidate)) out.push(candidate)
+    if (!used.has(seq) && !out.includes(candidate) && !taken.has(candidate)) out.push(candidate)
     seq += 1
     if (seq > 9999) break
   }
   return out.sort()
+}
+
+/**
+ * Tags a room may not issue: those of assets now standing in another room, and
+ * those with a history. A number given out twice would put two assets behind
+ * one label and join their histories.
+ */
+async function tagsInUseElsewhere(roomId: string): Promise<Set<string>> {
+  const room = await db.rooms.get(roomId)
+  if (!room) return new Set()
+  const [entries, events] = await Promise.all([
+    db.entries.where('exerciseId').equals(room.exerciseId).toArray(),
+    db.assetEvents.where('exerciseId').equals(room.exerciseId).toArray(),
+  ])
+  return new Set([
+    ...entries.filter((entry) => !entry.deleted && entry.roomId !== roomId).flatMap((entry) => entry.tagNumbers),
+    ...events.flatMap((event) => (event.tagNumber ? [event.tagNumber] : [])),
+  ])
 }
 
 /** Convenience wrapper that resolves the floor/room codes itself. */

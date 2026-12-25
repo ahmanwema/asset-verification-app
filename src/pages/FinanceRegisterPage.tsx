@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../db/db'
+import { disposedAfter } from '../lib/asset-events'
 import { calculateDepreciation, financialRecordComplete, financialRecordFor } from '../lib/depreciation'
 import { useSession } from '../state/session'
 import { useT } from '../i18n'
@@ -21,14 +22,19 @@ export default function FinanceRegisterPage() {
 
   const data = useLiveQuery(async () => {
     if (!exercise) return undefined
-    const [entries, rooms, floors, types, org] = await Promise.all([
+    const [liveEntries, rooms, floors, types, org, events] = await Promise.all([
       db.entries.where('exerciseId').equals(exercise.id).toArray(),
       db.rooms.where('exerciseId').equals(exercise.id).toArray(),
       db.floors.where('exerciseId').equals(exercise.id).toArray(),
       db.assetTypes.toArray(),
       db.organizations.get(exercise.orgId),
+      db.assetEvents.where('exerciseId').equals(exercise.id).toArray(),
     ])
     const asOf = exercise.reportingDate || exercise.date
+    // Sold or lost since the reporting date: still in the accounts on that day.
+    const disposed = disposedAfter(events, asOf).map((item) => item.entry)
+    const disposedIds = new Set(disposed.map((entry) => entry.id))
+    const entries = [...liveEntries, ...disposed.filter((entry) => financialRecordComplete(financialRecordFor(entry, entry.tagNumbers[0])))]
     const fiscalYearEndMonth = org?.fiscalYearEndMonth ?? 12
     const roomById = new Map(rooms.map((room) => [room.id, room]))
     const floorById = new Map(floors.map((floor) => [floor.id, floor]))
@@ -46,6 +52,7 @@ export default function FinanceRegisterPage() {
           const result = calculateDepreciation(record, asOf, fiscalYearEndMonth)
           return {
             entryId: entry.id,
+            disposed: disposedIds.has(entry.id),
             tag,
             name,
             serial: entry.serialNumbers[index] ?? entry.serialNumbers[0] ?? '',
@@ -129,7 +136,7 @@ export default function FinanceRegisterPage() {
           {filtered.map((asset) => (
             <Link
               key={`${asset.entryId}|${asset.tag}`}
-              to={`/asset/${asset.entryId}/finance?tag=${encodeURIComponent(asset.tag)}`}
+              to={asset.disposed ? '/movements' : `/asset/${asset.entryId}/finance?tag=${encodeURIComponent(asset.tag)}`}
               className="flex items-center gap-3 px-4 py-3 active:bg-slate-50"
             >
               <div className="min-w-0 flex-1">
@@ -138,6 +145,7 @@ export default function FinanceRegisterPage() {
                   <span className={`chip ${asset.complete ? 'bg-emerald-50 text-emerald-800' : 'bg-amber-50 text-amber-800'}`}>
                     {asset.complete ? t('finance.complete') : t('finance.missing')}
                   </span>
+                  {asset.disposed && <span className="chip bg-red-50 text-red-900">{t('ev.tab.disposed')}</span>}
                 </div>
                 <p className="truncate text-sm font-semibold text-slate-800">{asset.name}</p>
                 <p className="truncate text-xs text-slate-500">{asset.floor} / {asset.room}{asset.serial ? ` · ${asset.serial}` : ''}</p>

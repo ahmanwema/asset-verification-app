@@ -14,6 +14,8 @@ const REPORTS: Array<{ kind: ReportKind; title: StringKey; desc: StringKey }> = 
   { kind: 'condition', title: 'reports.condition', desc: 'reports.conditionDesc' },
   { kind: 'variance', title: 'reports.variance', desc: 'reports.varianceDesc' },
   { kind: 'tags', title: 'reports.tags', desc: 'reports.tagsDesc' },
+  { kind: 'history', title: 'reports.history', desc: 'reports.historyDesc' },
+  { kind: 'disposals', title: 'reports.disposals', desc: 'reports.disposalsDesc' },
   { kind: 'editlog', title: 'reports.editlog', desc: 'reports.editlogDesc' },
 ]
 
@@ -36,6 +38,8 @@ export default function ReportsPage() {
       condition: b.condition.length,
       variance: b.variance.length,
       tags: b.tags.length,
+      history: b.history.length,
+      disposals: b.disposals.length,
       editlog: b.editLog.length,
     }
   }, [exercise?.id])
@@ -84,6 +88,10 @@ export default function ReportsPage() {
 
       <Button full onClick={() => void runAll()} disabled={busy !== null}>
         {busy === 'all' ? t('common.loading') : t('reports.exportAll')}
+      </Button>
+
+      <Button variant="secondary" full onClick={() => navigate('/movements')}>
+        {t('ev.title')}
       </Button>
 
       <Button variant="secondary" full onClick={() => navigate('/finance')}>

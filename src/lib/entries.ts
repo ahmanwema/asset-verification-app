@@ -1,8 +1,10 @@
 import { db, uid } from '../db/db'
 import { allocateTagNumbers, assetCodeFor, deriveCode, formatTag, parseTag } from './tags'
 import { forgetPrintedTags } from './label-prints'
+import { photosFor } from './photos'
 import { breakdownIsValid } from './queries'
 import type {
+  AssetEvent,
   AssetType,
   Condition,
   ConditionBreakdown,
@@ -121,7 +123,7 @@ export function itemDetailFor(entry: InspectionEntry, tag: string, index?: numbe
 }
 
 /** Field-by-field comparison of a saved entry against its replacement. */
-function diffEntries(before: InspectionEntry, after: InspectionEntry, editedBy: string): EditRecord[] {
+export function diffEntries(before: InspectionEntry, after: InspectionEntry, editedBy: string): EditRecord[] {
   const editedAt = Date.now()
   const changes: EditRecord[] = []
   for (const { field, render } of TRACKED_FIELDS) {
@@ -178,6 +180,7 @@ export async function saveEntry(draft: EntryDraft): Promise<InspectionEntry> {
   const itemDetails: ItemDetail[] = tagNumbers.map((tagNumber, index) => {
     const detail = draft.itemDetails?.[index]
     const legacyPhotoIds = draft.photoIds ?? existing?.photoIds ?? []
+    const condition = existing?.itemDetails?.find((item) => item.tagNumber === tagNumber)?.condition
     return {
       tagNumber,
       brand: (detail?.brand ?? draft.brand).trim(),
@@ -185,6 +188,7 @@ export async function saveEntry(draft: EntryDraft): Promise<InspectionEntry> {
       serialNumber: (detail?.serialNumber ?? draft.serialNumbers[index] ?? draft.serialNumbers[0] ?? '').trim(),
       photoIds: detail?.photoIds ?? [],
       representativePhotoIds: detail?.representativePhotoIds ?? (draft.itemDetails ? [] : legacyPhotoIds),
+      ...(condition ? { condition } : {}),
     }
   })
   const allPhotoIds = [...new Set([
@@ -247,11 +251,32 @@ export async function saveEntry(draft: EntryDraft): Promise<InspectionEntry> {
 
   await db.entries.put(entry)
   if (existing) {
+    // Typing a new number over an old one renames the asset; its history follows.
+    if (draft.manualTagNumbers?.length && existing.tagNumbers.length === tagNumbers.length) {
+      await renameEventTags(entry.exerciseId, new Map(existing.tagNumbers.map((tag, index) => [tag, tagNumbers[index]])))
+    }
     await forgetPrintedTags(
       existing.tagNumbers.filter((tag) => !tagNumbers.includes(tag)).map((tag) => ({ entryId: id, tag })),
     )
   }
   return entry
+}
+
+/** Keeps the history of renamed assets under their new tag. */
+async function renameEventTags(exerciseId: string, renamed: Map<string, string>): Promise<void> {
+  const changed = [...renamed].filter(([from, to]) => from !== to).map(([from]) => from)
+  if (changed.length === 0) return
+  const events = (await db.assetEvents.where('tagNumber').anyOf(changed).toArray()).filter(
+    (event) => event.exerciseId === exerciseId,
+  )
+  await db.assetEvents.bulkPut(
+    events.map((event) => ({
+      ...event,
+      tagNumber: renamed.get(event.tagNumber!)!,
+      updatedAt: Date.now(),
+      syncStatus: 'pending' as const,
+    })),
+  )
 }
 
 /** One-tap "this asset type is not in this room". */
@@ -291,7 +316,10 @@ export async function deleteEntry(entryId: string): Promise<void> {
   const entry = await db.entries.get(entryId)
   if (!entry) return
   await db.entries.put({ ...entry, deleted: true, updatedAt: Date.now(), syncStatus: 'pending' })
-  await db.photos.where('entryId').equals(entryId).delete()
+  // A photo can be shared with assets that have since moved to another entry.
+  const others = await db.entries.where('exerciseId').equals(entry.exerciseId).toArray()
+  const shared = new Set(others.filter((other) => !other.deleted).flatMap((other) => other.photoIds))
+  await db.photos.bulkDelete((await photosFor(entry)).filter((photo) => !shared.has(photo.id)).map((photo) => photo.id))
 }
 
 export async function attachPhoto(entryId: string, photoId: string): Promise<void> {
@@ -383,7 +411,7 @@ export async function moveEntriesToRoom(opts: {
   if (entryIds.length === 0) throw new MoveEntriesError('no-selection')
   if (opts.sourceRoomId === opts.targetRoomId) throw new MoveEntriesError('same-room')
 
-  return db.transaction('rw', db.rooms, db.entries, db.signoffs, async () => {
+  return db.transaction('rw', [db.rooms, db.entries, db.signoffs, db.assetTypes, db.assetEvents], async () => {
     const [sourceRoom, targetRoom, rows] = await Promise.all([
       db.rooms.get(opts.sourceRoomId),
       db.rooms.get(opts.targetRoomId),
@@ -429,6 +457,31 @@ export async function moveEntriesToRoom(opts: {
       syncStatus: 'pending' as const,
     }))
     await db.entries.bulkPut(moved)
+    const names = new Map((await db.assetTypes.toArray()).map((assetType) => [assetType.id, assetType]))
+    const now = new Date(updatedAt)
+    const pad = (n: number) => String(n).padStart(2, '0')
+    await db.assetEvents.bulkAdd(
+      entries.flatMap((entry) =>
+        entry.tagNumbers.map((tagNumber): AssetEvent => ({
+          id: uid('ev_'),
+          exerciseId: entry.exerciseId,
+          kind: 'moved',
+          tagNumber,
+          entryId: entry.id,
+          assetName: itemName(entry, names),
+          date: `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`,
+          fromRoomId: sourceRoom.id,
+          toRoomId: targetRoom.id,
+          correction: true,
+          approvedBy: '',
+          note: '',
+          actorId: opts.actorId,
+          createdAt: updatedAt,
+          updatedAt,
+          syncStatus: 'pending',
+        })),
+      ),
+    )
 
     // A signed total is no longer true after either room changes. Reopen both
     // rooms so they can be reviewed and signed again with the corrected totals.
@@ -456,9 +509,16 @@ export interface RoomTagChange {
   proposedTag: string
 }
 
+/** Tags that only a history still uses, such as those of disposed assets. */
+async function retiredTags(exerciseId: string, entries: InspectionEntry[]): Promise<Set<string>> {
+  const live = new Set(entries.filter((entry) => !entry.deleted).flatMap((entry) => entry.tagNumbers))
+  const events = await db.assetEvents.where('exerciseId').equals(exerciseId).toArray()
+  return new Set(events.flatMap((event) => (event.tagNumber && !live.has(event.tagNumber) ? [event.tagNumber] : [])))
+}
+
 /** Builds conflict-free destination tag names without changing any data. */
 export async function planRoomTagNames(roomId: string): Promise<RoomTagChange[]> {
-  return db.transaction('r', db.rooms, db.floors, db.blocks, db.assetTypes, db.entries, async () => {
+  return db.transaction('r', [db.rooms, db.floors, db.blocks, db.assetTypes, db.entries, db.assetEvents], async () => {
     const room = await db.rooms.get(roomId)
     if (!room) throw new RetagRoomError('room-not-found')
     const floor = await db.floors.get(room.floorId)
@@ -481,6 +541,7 @@ export async function planRoomTagNames(roomId: string): Promise<RoomTagChange[]>
         .filter((entry) => !entry.deleted && entry.roomId !== room.id)
         .flatMap((entry) => entry.tagNumbers.map((tag) => tag.trim().toUpperCase())),
     )
+    for (const tag of await retiredTags(room.exerciseId, allEntries)) outsideTags.add(tag)
     const assignedTags = new Set<string>()
     const usedSequences = new Map<string, Set<number>>()
     const retainedByEntry = new Map<string, Map<number, string>>()
@@ -553,7 +614,7 @@ export async function retagRoomEntries(opts: {
   const requested = opts.changes ?? await planRoomTagNames(opts.roomId)
   if (requested.length === 0) return { changedEntries: 0, changedTags: 0 }
 
-  return db.transaction('rw', db.rooms, db.entries, db.labelPrints, async () => {
+  return db.transaction('rw', db.rooms, db.entries, db.labelPrints, db.assetEvents, async () => {
     const room = await db.rooms.get(opts.roomId)
     if (!room) throw new RetagRoomError('room-not-found')
     const allEntries = await db.entries.where('exerciseId').equals(room.exerciseId).toArray()
@@ -588,7 +649,7 @@ export async function retagRoomEntries(opts: {
 
     // A selected old tag is being replaced, so it may be reused. Every other
     // live tag remains occupied and cannot be chosen manually.
-    const occupied = new Set<string>()
+    const occupied = await retiredTags(room.exerciseId, allEntries)
     for (const entry of liveEntries) {
       for (const tag of entry.tagNumbers) {
         if (!selectedKeys.has(`${entry.id}\u0000${tag}`)) occupied.add(tag.trim().toUpperCase())
@@ -647,6 +708,7 @@ export async function retagRoomEntries(opts: {
     }
 
     await db.entries.bulkPut(updatedEntries)
+    await renameEventTags(room.exerciseId, new Map(normalized.map((change) => [change.currentTag, change.proposedTag])))
     // The label on the asset now shows the wrong tag. The new name is cleared
     // too, for when two items of one entry swap theirs.
     await forgetPrintedTags(

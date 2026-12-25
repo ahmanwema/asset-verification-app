@@ -41,6 +41,21 @@ export async function setLabelsPrinted(items: PrintedTag[], printed: boolean): P
   })
 }
 
+/** Carries printed marks along when assets change entry: the labels stay on them. */
+export async function transferPrintedTags(fromId: string, toId: string, exerciseId: string, tags: string[]): Promise<void> {
+  if (fromId === toId) return
+  const [from, to] = await db.labelPrints.bulkGet([fromId, toId])
+  const printed = tags.filter((tag) => from?.tags[tag])
+  if (!from || printed.length === 0) return
+  const updatedAt = Date.now()
+  const moved = Object.fromEntries(printed.map((tag) => [tag, from.tags[tag]]))
+  const kept = Object.fromEntries(Object.entries(from.tags).filter(([tag]) => !printed.includes(tag)))
+  await db.labelPrints.bulkPut([
+    { ...from, tags: kept, updatedAt, syncStatus: 'pending' },
+    { id: toId, exerciseId, tags: { ...to?.tags, ...moved }, updatedAt, syncStatus: 'pending' },
+  ])
+}
+
 /**
  * Drops the marks of tags an entry has given up. A tag number can be issued
  * again later, to an item whose label was never printed.

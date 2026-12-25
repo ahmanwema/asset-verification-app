@@ -78,8 +78,13 @@ export async function deletePhoto(photoId: string): Promise<void> {
   await db.photos.delete(photoId)
 }
 
-export async function photosFor(entryId: string): Promise<Photo[]> {
-  return db.photos.where('entryId').equals(entryId).toArray()
+/**
+ * The photos of an entry held on this device. They are found by id: an asset
+ * that moved keeps photos first taken for another entry.
+ */
+export async function photosFor(entry: { id: string; photoIds: string[] }): Promise<Photo[]> {
+  if (entry.photoIds.length === 0) return db.photos.where('entryId').equals(entry.id).toArray()
+  return (await db.photos.bulkGet(entry.photoIds)).filter((photo): photo is Photo => photo !== undefined)
 }
 
 /** Rough estimate of how much space the exercise uses on this device. */

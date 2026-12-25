@@ -14,7 +14,7 @@ import {
 } from '../lib/entries'
 import { allocateTagNumbers, deriveCode } from '../lib/tags'
 import { breakdownIsValid } from '../lib/queries'
-import { blobToArrayBuffer, compressImage, photoBlob } from '../lib/photos'
+import { blobToArrayBuffer, compressImage, photoBlob, photosFor } from '../lib/photos'
 import { ensureEntryPhotos } from '../lib/sync'
 import { MAX_IDENTIFY_IMAGES, identifyPhoto } from '../lib/vision'
 import {
@@ -246,10 +246,7 @@ export default function EntryPage() {
         setSplitCondition(true)
         setBreakdown(e.conditionBreakdown)
       }
-      void db.photos
-        .where('entryId')
-        .equals(e.id)
-        .toArray()
+      void photosFor(e)
         .then((rows) =>
           setPhotos(rows.map((p) => {
             const exact = e.itemDetails?.flatMap((detail, index) =>
@@ -272,7 +269,7 @@ export default function EntryPage() {
       // A second device receives the entry record before it has the image
       // bytes. Pull them on demand, then merge them into the open form.
       void ensureEntryPhotos(e.id).then(async () => {
-        const rows = await db.photos.where('entryId').equals(e.id).toArray()
+        const rows = await photosFor(e)
         setPhotos((current) => {
           const unsaved = current.filter((photo) => !photo.persisted)
           const downloaded = rows
@@ -331,6 +328,8 @@ export default function EntryPage() {
       keepTagNumbers: preferredAutoTags ?? undefined,
     }).then((tags) => {
       if (!cancelled) setTagDraft(tags)
+    }).catch(() => {
+      // Only a preview: saving allocates again and reports its own failure.
     })
     return () => {
       cancelled = true
