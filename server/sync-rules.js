@@ -25,6 +25,7 @@ export const SYNC_TABLES = new Set([
   'signoffs',
   'labelPrints',
   'assetEvents',
+  'stickers',
 ])
 
 export const TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000

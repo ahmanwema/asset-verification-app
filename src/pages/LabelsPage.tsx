@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../db/db'
 import {
@@ -387,6 +388,10 @@ export default function LabelsPage() {
           )}
         </p>
       </div>
+
+      <Link to="/stickers" className="card flex items-center justify-between gap-2 p-4 text-sm font-bold text-brand-800">
+        {t('stickers.open')} <span aria-hidden="true">›</span>
+      </Link>
 
       <Card className="space-y-3 p-4">
         <ScopePicker labels={allLabels} scope={scope} onChange={setScope} />

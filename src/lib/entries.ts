@@ -1,6 +1,7 @@
 import { db, uid } from '../db/db'
 import { allocateTagNumbers, assetCodeFor, deriveCode, formatTag, parseTag } from './tags'
 import { forgetPrintedTags } from './label-prints'
+import { renameStickerTags, retireStickers } from './sticker-tags'
 import { photosFor } from './photos'
 import { breakdownIsValid } from './queries'
 import type {
@@ -255,17 +256,18 @@ export async function saveEntry(draft: EntryDraft): Promise<InspectionEntry> {
     if (draft.manualTagNumbers?.length && existing.tagNumbers.length === tagNumbers.length) {
       await renameEventTags(entry.exerciseId, new Map(existing.tagNumbers.map((tag, index) => [tag, tagNumbers[index]])))
     }
-    await forgetPrintedTags(
-      existing.tagNumbers.filter((tag) => !tagNumbers.includes(tag)).map((tag) => ({ entryId: id, tag })),
-    )
+    const dropped = existing.tagNumbers.filter((tag) => !tagNumbers.includes(tag))
+    await forgetPrintedTags(dropped.map((tag) => ({ entryId: id, tag })))
+    await retireStickers(entry.exerciseId, dropped)
   }
   return entry
 }
 
-/** Keeps the history of renamed assets under their new tag. */
+/** Keeps the history and the sticker of renamed assets under their new tag. */
 async function renameEventTags(exerciseId: string, renamed: Map<string, string>): Promise<void> {
   const changed = [...renamed].filter(([from, to]) => from !== to).map(([from]) => from)
   if (changed.length === 0) return
+  await renameStickerTags(exerciseId, renamed)
   const events = (await db.assetEvents.where('tagNumber').anyOf(changed).toArray()).filter(
     (event) => event.exerciseId === exerciseId,
   )
@@ -316,6 +318,7 @@ export async function deleteEntry(entryId: string): Promise<void> {
   const entry = await db.entries.get(entryId)
   if (!entry) return
   await db.entries.put({ ...entry, deleted: true, updatedAt: Date.now(), syncStatus: 'pending' })
+  await retireStickers(entry.exerciseId, entry.tagNumbers)
   // A photo can be shared with assets that have since moved to another entry.
   const others = await db.entries.where('exerciseId').equals(entry.exerciseId).toArray()
   const shared = new Set(others.filter((other) => !other.deleted).flatMap((other) => other.photoIds))
@@ -614,7 +617,7 @@ export async function retagRoomEntries(opts: {
   const requested = opts.changes ?? await planRoomTagNames(opts.roomId)
   if (requested.length === 0) return { changedEntries: 0, changedTags: 0 }
 
-  return db.transaction('rw', db.rooms, db.entries, db.labelPrints, db.assetEvents, async () => {
+  return db.transaction('rw', db.rooms, db.entries, db.labelPrints, db.assetEvents, db.stickers, async () => {
     const room = await db.rooms.get(opts.roomId)
     if (!room) throw new RetagRoomError('room-not-found')
     const allEntries = await db.entries.where('exerciseId').equals(room.exerciseId).toArray()

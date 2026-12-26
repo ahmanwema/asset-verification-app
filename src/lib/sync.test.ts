@@ -13,6 +13,7 @@ import { SEED_DISABLED_KEY, seedIfEmpty } from '../db/seed'
 import { resetDb, seedFixture, type Fixture } from '../test/fixtures'
 import { resolveConflict, saveEntry } from './entries'
 import { setLabelsPrinted } from './label-prints'
+import { assignStickers } from './stickers'
 import {
   ACTIVE_ORG_KEY,
   ensureEntryPhotos,
@@ -314,6 +315,21 @@ describe('asset history', () => {
     const [event] = await db.assetEvents.toArray()
     expect(event).toMatchObject({ kind: 'disposed', method: 'donated', recipient: 'Orphanage', tagNumber: tag, syncStatus: 'synced' })
     expect(event.snapshot?.tagNumbers).toEqual([tag])
+  })
+})
+
+describe('sticker numbers', () => {
+  it('reach a second device', async () => {
+    await login('admin@test.local', 'secret123')
+    await saveEntry(draft({ quantity: 2 }))
+    await assignStickers(fx.exercise.id, fx.org.id, 'SNPS')
+    expect((await syncNow()).ok).toBe(true)
+    const codes = (await db.stickers.toArray()).map((row) => row.code)
+
+    await db.stickers.clear()
+    await setMeta('lastSyncAt', 0)
+    expect((await syncNow()).ok).toBe(true)
+    expect((await db.stickers.toArray()).map((row) => row.code)).toEqual(codes)
   })
 })
 

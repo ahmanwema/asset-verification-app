@@ -327,6 +327,22 @@ export interface LabelPrint {
   syncStatus: SyncStatus
 }
 
+/** The number printed on an asset's sticker; see `lib/stickers`. The id holds the number. */
+export interface Sticker {
+  id: string
+  exerciseId: string
+  code: string
+  /** The asset it belongs to, by its tag in the register. */
+  tagNumber: string
+  /** When it was stuck on; absent while it still has to be. */
+  attachedAt?: number
+  attachedBy?: string
+  /** Its tag left the register by a correction. The number is not used again. */
+  retired?: boolean
+  updatedAt: number
+  syncStatus: SyncStatus
+}
+
 export interface Photo {
   id: string
   entryId: string

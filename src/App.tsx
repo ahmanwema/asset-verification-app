@@ -9,6 +9,8 @@ import DashboardPage from './pages/DashboardPage'
 import ReportsPage from './pages/ReportsPage'
 import ReportViewPage from './pages/ReportViewPage'
 import LabelsPage from './pages/LabelsPage'
+import StickersPage from './pages/StickersPage'
+import StickerRoomPage from './pages/StickerRoomPage'
 import SetupPage from './pages/SetupPage'
 import SyncPage from './pages/SyncPage'
 import AssetPage from './pages/AssetPage'
@@ -69,6 +71,8 @@ export default function App() {
         <Route path="/reports" element={<ReportsPage />} />
         <Route path="/reports/:kind" element={<ReportViewPage />} />
         <Route path="/labels" element={<LabelsPage />} />
+        <Route path="/stickers" element={<StickersPage />} />
+        <Route path="/stickers/:roomId" element={<StickerRoomPage />} />
         <Route path="/e/:shortId/:item" element={<ShortLabelRedirect />} />
         <Route path="/asset/:entryId" element={<AssetPage />} />
         <Route path="/asset/:entryId/finance" element={<AssetFinancePage />} />

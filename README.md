@@ -224,6 +224,14 @@ so two phones working offline cannot overwrite each other's. The current custodi
 and whether an asset is disposed are worked out from the events. A tag with a
 history is never issued again.
 
+Each asset can also carry a **sticker number** such as `SNPS100014`, which says nothing
+about the asset to a stranger. Under **Labels → Short-number stickers** an admin gives every
+asset its number (the last digit is a check digit), downloads the print file for a
+1 m × 1 m sheet or A4, and opens a room to see which number goes on which item. Typing
+or scanning a number opens the asset. Numbers live in their own table, `stickers`
+([`src/lib/stickers.ts`](src/lib/stickers.ts)); they follow an asset that moves or is retagged and
+are never used twice.
+
 Moving an asset here does not reopen a signed-off room: the sign-off states what was
 there that day. **Move items** in a room is still the way to correct a card recorded
 in the wrong room, and is written into the history as a correction.
