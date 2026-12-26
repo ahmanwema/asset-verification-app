@@ -34,17 +34,19 @@ export default function AssetPage() {
     if (!found) return null
     const { entry, tag, disposal } = found
     const room = await db.rooms.get(entry.roomId)
-    const [floor, assetType, entryExercise, inspectors, events, rooms] = await Promise.all([
+    const [floor, assetType, entryExercise, inspectors, events, rooms, stickers] = await Promise.all([
       room ? db.floors.get(room.floorId) : undefined,
       entry.assetTypeId ? db.assetTypes.get(entry.assetTypeId) : undefined,
       db.exercises.get(entry.exerciseId),
       db.inspectors.toArray(),
       db.assetEvents.where('exerciseId').equals(entry.exerciseId).toArray(),
       db.rooms.where('exerciseId').equals(entry.exerciseId).toArray(),
+      db.stickers.where('tagNumber').equals(tag).toArray(),
     ])
+    const sticker = stickers.find((row) => row.exerciseId === entry.exerciseId && !row.retired)?.code
     const block = entry.blockId ? await db.blocks.get(entry.blockId) : undefined
     const organization = entryExercise ? await db.organizations.get(entryExercise.orgId) : undefined
-    return { entry, tag, disposal, room, floor, assetType, entryExercise, organization, inspectors, events, rooms, block }
+    return { entry, tag, disposal, room, floor, assetType, entryExercise, organization, inspectors, events, rooms, block, sticker }
   }, [entryId, wantedTag, wantedItem])
 
   // A phone opening a QR for the first time may not hold this entry yet. Pull
@@ -98,7 +100,7 @@ export default function AssetPage() {
     )
   }
 
-  const { entry, tag, disposal, room, floor, assetType, entryExercise, organization, inspectors, events, rooms, block } = data
+  const { entry, tag, disposal, room, floor, assetType, entryExercise, organization, inspectors, events, rooms, block, sticker } = data
   const whoById = new Map(inspectors.map((person) => [person.id, person.name]))
   const description = entry.isUnlistedItem
     ? (entry.unlistedItemName ?? t('entry.unlisted'))
@@ -157,6 +159,7 @@ export default function AssetPage() {
           </p>
           <h1 className="truncate text-lg font-bold text-slate-900">{description}</h1>
           <p className="font-mono text-sm font-bold text-slate-700">{tag || t('entry.tag')}</p>
+          {sticker && <p className="text-xs text-slate-500">{t('stickers.number')}: <span className="font-mono font-bold text-slate-700">{sticker}</span></p>}
         </div>
       </div>
 

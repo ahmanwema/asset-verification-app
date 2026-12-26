@@ -15,6 +15,7 @@ export const SYNC_TABLES = [
   'signoffs',
   'labelPrints',
   'assetEvents',
+  'stickers',
 ] as const
 
 export type SyncTable = (typeof SYNC_TABLES)[number]
@@ -188,6 +189,7 @@ async function clearCachedTenant(): Promise<void> {
     db.signoffs,
     db.labelPrints,
     db.assetEvents,
+    db.stickers,
     db.photos,
   ]
   await db.transaction('rw', tables, async () => {

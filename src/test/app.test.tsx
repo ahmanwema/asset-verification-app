@@ -1186,8 +1186,8 @@ describe('identifying a photo that was not just taken', () => {
     fireEvent.change(button.nextElementSibling as HTMLInputElement, { target: { files: [photo()] } })
 
     expect(await screen.findByDisplayValue('Plastic seat with metal frame')).toBeTruthy()
-    expect(screen.getByDisplayValue('Folding chair')).toBeTruthy()
-    expect(screen.getByDisplayValue('2')).toBeTruthy()
+    expect(await screen.findByDisplayValue('Folding chair')).toBeTruthy()
+    expect(await screen.findByDisplayValue('2')).toBeTruthy()
   })
 
   it('can re-read a photo that is already attached', async () => {
@@ -1579,8 +1579,9 @@ describe('who may fill in costs by asset type', () => {
 
     window.history.pushState({}, '', path)
     window.dispatchEvent(new PopStateEvent('popstate'))
+    // The page being left may show the tag too, so the address is what to wait for.
+    await waitFor(() => expect(window.location.pathname).toBe(`/asset/${entry.id}`))
     expect((await screen.findAllByText(entry.tagNumbers[1])).length).toBeGreaterThan(0)
-    expect(window.location.pathname).toBe(`/asset/${entry.id}`)
   })
 })
 

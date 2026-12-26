@@ -13,6 +13,7 @@ import type {
   Photo,
   Room,
   RoomSignoff,
+  Sticker,
 } from '../types'
 
 export class AssetDB extends Dexie {
@@ -27,6 +28,7 @@ export class AssetDB extends Dexie {
   signoffs!: Table<RoomSignoff, string>
   labelPrints!: Table<LabelPrint, string>
   assetEvents!: Table<AssetEvent, string>
+  stickers!: Table<Sticker, string>
   photos!: Table<Photo, string>
   meta!: Table<Meta, string>
 
@@ -137,6 +139,13 @@ export class AssetDB extends Dexie {
     // v9 adds the history of each asset. Sync restarts for the same reason.
     this.version(9)
       .stores({ assetEvents: 'id, exerciseId, tagNumber, entryId, roomId, updatedAt, syncStatus' })
+      .upgrade(async (tx) => {
+        await tx.table('meta').where('key').equals('lastSyncAt').modify({ value: 0 })
+      })
+
+    // v10 adds the numbers printed on stickers. Sync restarts for the same reason.
+    this.version(10)
+      .stores({ stickers: 'id, exerciseId, code, tagNumber, updatedAt, syncStatus' })
       .upgrade(async (tx) => {
         await tx.table('meta').where('key').equals('lastSyncAt').modify({ value: 0 })
       })

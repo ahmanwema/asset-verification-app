@@ -3,6 +3,7 @@ import { db } from '../db/db'
 import { EDIT_FIELD_LABEL, itemDetailFor } from './entries'
 import { activeDisposals, byTime, custodyFrom, disposedAfter } from './asset-events'
 import { entryConditionCounts, itemConditions } from './queries'
+import { stickersByTag } from './stickers'
 import type { AssetEvent, Condition, Custodian, DisposalMethod, InspectionEntry } from '../types'
 import { CONDITIONS } from '../types'
 import { calculateDepreciation, financialRecordFor, fullyDepreciated } from './depreciation'
@@ -114,7 +115,7 @@ export async function buildReportBundle(
   exerciseId: string,
   options?: { asOfDate?: string },
 ): Promise<ReportBundle> {
-  const [exercise, blocks, floors, rooms, assetTypes, inspectors, entriesRaw, signoffs, orgs, events] = await Promise.all([
+  const [exercise, blocks, floors, rooms, assetTypes, inspectors, entriesRaw, signoffs, orgs, events, stickers] = await Promise.all([
     db.exercises.get(exerciseId),
     db.blocks.where('exerciseId').equals(exerciseId).toArray().then((rows) => rows.filter((block) => !block.deleted)),
     db.floors
@@ -133,6 +134,7 @@ export async function buildReportBundle(
     db.signoffs.where('exerciseId').equals(exerciseId).toArray(),
     db.organizations.toArray(),
     db.assetEvents.where('exerciseId').equals(exerciseId).toArray(),
+    stickersByTag(exerciseId),
   ])
   const custody = custodyFrom(events)
 
@@ -205,6 +207,7 @@ export async function buildReportBundle(
       const depreciation = calculateDepreciation(finance, asOfDate, fiscalYearEndMonth)
       register.push({
         'Tag Number': tag,
+        'Sticker Number': stickers.get(tag)?.code ?? '',
         'Asset Description': nameOf(e),
         'Asset Code': e.isUnlistedItem ? 'UNLISTED' : (at?.code ?? ''),
         Category: e.isUnlistedItem ? 'Unlisted' : (at?.category ?? ''),
