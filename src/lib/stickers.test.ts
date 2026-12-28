@@ -196,6 +196,7 @@ describe('the print file', () => {
     expect(sheetGrid('metre', '30x15')).toEqual({ columns: 30, rows: 57, perSheet: 1710 })
     expect(sheetGrid('metre', '30x10')).toEqual({ columns: 30, rows: 81, perSheet: 2430 })
     expect(sheetGrid('a4', '30x15').perSheet).toBe(96)
+    expect(sheetGrid('a3', '30x15')).toEqual({ columns: 8, rows: 23, perSheet: 184 })
   })
 
   it('marks each room, and can leave its name out', async () => {

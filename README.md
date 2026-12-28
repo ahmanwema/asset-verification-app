@@ -227,7 +227,7 @@ history is never issued again.
 Each asset can also carry a **sticker number** such as `SNPS100014`, which says nothing
 about the asset to a stranger. Under **Labels → Short-number stickers** an admin gives every
 asset its number (the last digit is a check digit), downloads the print file for a
-1 m × 1 m sheet or A4, and opens a room to see which number goes on which item. Typing
+1 m × 1 m sheet, A3 or A4, and opens a room to see which number goes on which item. Typing
 or scanning a number opens the asset. Numbers live in their own table, `stickers`
 ([`src/lib/stickers.ts`](src/lib/stickers.ts)); they follow an asset that moves or is retagged and
 are never used twice.

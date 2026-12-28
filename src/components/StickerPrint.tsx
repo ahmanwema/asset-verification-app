@@ -73,6 +73,7 @@ export default function StickerPrint({
         <Field label={t('stickers.sheet')}>
           <Select value={sheet} onChange={(e) => setSheet(e.target.value as SheetKind)}>
             <option value="metre">{t('stickers.sheet.metre')}</option>
+            <option value="a3">{t('stickers.sheet.a3')}</option>
             <option value="a4">{t('stickers.sheet.a4')}</option>
           </Select>
         </Field>

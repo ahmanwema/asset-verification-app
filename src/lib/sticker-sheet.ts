@@ -15,6 +15,7 @@ export type StickerSize = keyof typeof STICKER_SIZES
 
 export const SHEETS = {
   metre: { width: 1000, height: 1000, margin: 10 },
+  a3: { width: 297, height: 420, margin: 10 },
   a4: { width: 210, height: 297, margin: 10 },
 } as const
 export type SheetKind = keyof typeof SHEETS
