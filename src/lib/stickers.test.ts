@@ -125,6 +125,18 @@ describe('the print file', () => {
     expect(page).not.toMatch(/P3|P4|Floor/)
   })
 
+  it('writes long room and floor names on a marker in full', async () => {
+    // Account section filled the width exactly, and lost its last letter to rounding.
+    const titles = ['Under Staircase - Cleaning store', 'Account section', 'Library temporary dormitory', 'Ladies staff toilet']
+    const [page] = await drawSheets(
+      titles.map((title) => ({ kind: 'room', title, place: 'Administration Block, 2nd Floor', range: '9: SNPS100526 - 100604' })),
+      'a4',
+      '30x15',
+    )
+    for (const title of titles) expect(page).toContain(`(${title.toUpperCase()})`)
+    expect(page.split('(Administration Block, 2nd Floor)')).toHaveLength(titles.length + 1)
+  })
+
   it.each(['30x15', '30x10'] as const)('draws a QR that reads as the number, blank space included (%s)', async (size) => {
     const code = formatSticker('SNPS', 10_042)
     const [page] = await drawSheets([{ kind: 'sticker', code }], 'a4', size)

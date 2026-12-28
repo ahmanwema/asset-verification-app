@@ -65,14 +65,14 @@ export function sheetCells(labels: StickerLabel[], opts: { nameRooms: boolean })
   return cells
 }
 
-/** Helvetica Bold advance widths, thousandths of the size. */
-const CAPS = [722, 722, 722, 722, 667, 611, 778, 722, 278, 556, 722, 611, 833, 722, 778, 667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611]
+/** Helvetica Bold advance widths from the space to the tilde, thousandths of the size. */
+const WIDTHS = [
+  278, 333, 474, 556, 556, 889, 722, 238, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 333, 333, 584, 584, 584, 611,
+  975, 722, 722, 722, 722, 667, 611, 778, 722, 278, 556, 722, 611, 833, 722, 778, 667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 333, 278, 333, 584, 556,
+  333, 556, 611, 556, 611, 556, 333, 611, 611, 278, 278, 556, 278, 889, 611, 611, 611, 611, 389, 556, 333, 611, 556, 778, 556, 556, 500, 389, 280, 389, 584,
+]
 function textWidth(text: string): number {
-  return [...text].reduce((sum, char) => {
-    if (char === ' ') return sum + 278
-    const index = char.charCodeAt(0) - 65
-    return sum + (index >= 0 && index < 26 ? CAPS[index] : 556)
-  }, 0) / 1000
+  return [...text].reduce((sum, char) => sum + (WIDTHS[char.charCodeAt(0) - 32] ?? 611), 0) / 1000
 }
 
 const n = (value: number) => String(Math.round(value * 1000) / 1000)
@@ -85,9 +85,10 @@ function text(value: string, x: number, y: number, size: number): string {
 
 /** One line made smaller to fit, and cut only when it would become unreadable. */
 function fitted(value: string, x: number, y: number, size: number, width: number): string {
-  const fits = Math.max(1.8, Math.min(size, width / textWidth(value)))
+  const fits = Math.max(1.4, Math.min(size, width / textWidth(value)))
   let out = value
-  while (textWidth(out) * fits > width) out = out.slice(0, -1)
+  // The hair of slack keeps rounding from cutting a line that fits exactly.
+  while (textWidth(out) * fits > width + 0.001) out = out.slice(0, -1)
   return text(out, x, y, fits)
 }
 
