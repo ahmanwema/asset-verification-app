@@ -7,7 +7,7 @@ import { SessionProvider } from '../state/session'
 import { SEED_PASSWORD, seedIfEmpty } from '../db/seed'
 import { db } from '../db/db'
 import { saveEntry } from '../lib/entries'
-import { assignStickers } from '../lib/stickers'
+import { addSpareStickers, assignStickers, spareStickers } from '../lib/stickers'
 import { resetDb } from './fixtures'
 
 beforeEach(async () => {
@@ -68,4 +68,42 @@ it('shows a room which number goes where, and finds the asset by its number', as
   fireEvent.click(screen.getByRole('button', { name: 'Show asset' }))
   expect(await screen.findByRole('heading', { name: 'Student Chair' })).toBeTruthy()
   expect(screen.getByText(first)).toBeTruthy()
+})
+
+it('gives a spare sticker to a new item, and another to one of the register', async () => {
+  const exercise = (await db.exercises.toArray())[0]
+  await assignStickers(exercise.id, exercise.orgId, 'SNPS')
+  await addSpareStickers(exercise.id, exercise.orgId, 3)
+  const [a, b, c] = (await spareStickers(exercise.id)).free.map((row) => row.code)
+  const [chair] = await db.entries.toArray()
+  await open(`/stickers/${chair.roomId}`)
+  expect(await screen.findByRole('button', { name: /Scan a spare one/ })).toBeTruthy()
+  fireEvent.click(screen.getByRole('link', { name: 'Back' }))
+  expect(await screen.findByText('3 left, 0 used')).toBeTruthy()
+
+  fireEvent.change(await screen.findByLabelText('Find by sticker number'), { target: { value: a } })
+  fireEvent.click(screen.getByRole('button', { name: 'Show asset' }))
+  expect(await screen.findByRole('heading', { name: 'This sticker has no asset yet' })).toBeTruthy()
+  // The room just worked in is chosen, and what still waits there is pointed out.
+  await waitFor(() => expect((screen.getByLabelText('Room') as HTMLSelectElement).value).toBe(chair.roomId))
+  expect(await screen.findByText('Student Chair (2)')).toBeTruthy()
+
+  fireEvent.change(screen.getByLabelText('Sticker number'), { target: { value: b.slice(4) } })
+  fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Register 2 item(s) with this sticker' }))
+  expect(await screen.findByText('Choose the asset type')).toBeTruthy()
+  fireEvent.change(screen.getByLabelText('Asset type'), { target: { value: 'unlisted' } })
+  fireEvent.change(await screen.findByLabelText('Item name'), { target: { value: 'Fish tank' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Register 2 item(s) with this sticker' }))
+  expect(await screen.findByText('2 sticker(s) have their asset')).toBeTruthy()
+  expect((await db.entries.toArray()).find((entry) => entry.unlistedItemName === 'Fish tank')?.quantity).toBe(2)
+
+  window.history.pushState({}, '', `/stickers/spare/${c}`)
+  window.dispatchEvent(new PopStateEvent('popstate'))
+  fireEvent.click(await screen.findByRole('radio', { name: 'In the register' }).catch(() => screen.getByRole('button', { name: 'In the register' })))
+  fireEvent.click(await screen.findByRole('button', { name: new RegExp(chair.tagNumbers[0]) }))
+  fireEvent.click(screen.getByRole('button', { name: 'Put the sticker on this asset (1 of 1 chosen)' }))
+  expect(await screen.findByText('1 sticker(s) have their asset')).toBeTruthy()
+  expect((await db.stickers.where('code').equals(c).first())?.tagNumber).toBe(chair.tagNumbers[0])
+  expect((await spareStickers(exercise.id)).used).toBe(3)
 })

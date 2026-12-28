@@ -4,6 +4,7 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../db/db'
 import { assetTimeline, custodyFrom, locateAsset, restoreAsset, today } from '../lib/asset-events'
 import { photoBlob, photosFor } from '../lib/photos'
+import { releaseSpare } from '../lib/stickers'
 import { entryConditionCounts } from '../lib/queries'
 import { EDIT_FIELD_LABEL, itemDetailFor } from '../lib/entries'
 import { ensureEntryPhotos, resyncEverything } from '../lib/sync'
@@ -43,7 +44,7 @@ export default function AssetPage() {
       db.rooms.where('exerciseId').equals(entry.exerciseId).toArray(),
       db.stickers.where('tagNumber').equals(tag).toArray(),
     ])
-    const sticker = stickers.find((row) => row.exerciseId === entry.exerciseId && !row.retired)?.code
+    const sticker = stickers.find((row) => row.exerciseId === entry.exerciseId && !row.retired)
     const block = entry.blockId ? await db.blocks.get(entry.blockId) : undefined
     const organization = entryExercise ? await db.organizations.get(entryExercise.orgId) : undefined
     return { entry, tag, disposal, room, floor, assetType, entryExercise, organization, inspectors, events, rooms, block, sticker }
@@ -159,7 +160,18 @@ export default function AssetPage() {
           </p>
           <h1 className="truncate text-lg font-bold text-slate-900">{description}</h1>
           <p className="font-mono text-sm font-bold text-slate-700">{tag || t('entry.tag')}</p>
-          {sticker && <p className="text-xs text-slate-500">{t('stickers.number')}: <span className="font-mono font-bold text-slate-700">{sticker}</span></p>}
+          {sticker && <p className="text-xs text-slate-500">{t('stickers.number')}: <span className="font-mono font-bold text-slate-700">{sticker.code}</span></p>}
+          {sticker?.spare && canEdit && !disposal && (
+            <button
+              type="button"
+              className="text-xs font-bold text-brand-700"
+              onClick={() => {
+                if (window.confirm(t('spares.releaseConfirm', { code: sticker.code }))) void releaseSpare(entry.exerciseId, tag)
+              }}
+            >
+              {t('spares.release')}
+            </button>
+          )}
         </div>
       </div>
 

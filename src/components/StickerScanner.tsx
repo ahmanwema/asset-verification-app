@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useT } from '../i18n'
-import { Sheet } from './ui'
+import { Button, Sheet } from './ui'
 
 interface Detector {
   detect: (source: HTMLVideoElement) => Promise<Array<{ rawValue: string }>>
@@ -29,8 +29,12 @@ async function frameReader(): Promise<(video: HTMLVideoElement) => Promise<strin
   }
 }
 
-/** The camera, until it sees a QR that `onRead` accepts by returning no complaint. */
-export default function StickerScanner({ onRead, onClose }: { onRead: (text: string) => Promise<string | null>; onClose: () => void }) {
+/**
+ * The camera, until it sees a QR that `onRead` accepts by returning null. Any
+ * text it returns is shown as a complaint; an empty one just looks on, which is
+ * how several are read in a row, with `note` telling how far that is.
+ */
+export default function StickerScanner({ onRead, onClose, note }: { onRead: (text: string) => Promise<string | null>; onClose: () => void; note?: string }) {
   const t = useT()
   const video = useRef<HTMLVideoElement>(null)
   const read = useRef(onRead)
@@ -84,7 +88,9 @@ export default function StickerScanner({ onRead, onClose }: { onRead: (text: str
     <Sheet open onClose={onClose} title={t('stickers.scan')}>
       <video ref={video} muted playsInline className="h-[50vh] w-full rounded-xl bg-slate-900 object-cover" />
       <p className="mt-2 text-sm text-slate-600">{t('stickers.scanHint')}</p>
+      {note && <p className="mt-1 text-sm font-semibold text-emerald-700" role="status">{note}</p>}
       {message && <p className="mt-1 text-sm font-semibold text-red-600" role="alert">{message}</p>}
+      {note && <Button full className="mt-3" onClick={onClose}>{t('spares.scanDone')}</Button>}
     </Sheet>
   )
 }

@@ -16,7 +16,7 @@ import { EDIT_HISTORY_LIMIT, diffEntries, itemDetailFor } from './entries'
 import { transferPrintedTags } from './label-prints'
 import { itemConditions } from './queries'
 import { BUILDING, isBuildingType, policyForType, rateFields } from './categories'
-import { allocateTagNumbers, parseTag } from './tags'
+import { allocateTagNumbers, deriveCode, parseTag } from './tags'
 
 export type AssetEventErrorCode =
   | 'no-selection'
@@ -504,7 +504,9 @@ export async function disposeAssets(
 }
 
 export interface Registration {
+  /** Empty for an item outside the catalog, which then goes by `name`. */
   assetTypeId: string
+  name?: string
   roomId: string
   quantity: number
   condition: Condition
@@ -514,24 +516,30 @@ export interface Registration {
   custodian?: Custodian
   /** For each asset; needs an approved rate for its category. */
   cost?: number
+  /** Photos of what is registered: of the item itself, or of one like the others. */
+  photoIds?: string[]
+  /** What a photo told about it. */
+  details?: Partial<Pick<InspectionEntry, 'itemType' | 'material' | 'colour' | 'additionalFeatures' | 'description' | 'aiAssisted'>>
 }
 
+export type NewAsset = Common & Registration
+
 /** A new asset before it is given its place; `opts.date` is when it was acquired. */
-function newEntry(opts: Common, item: Omit<Registration, 'roomId'>, type: AssetType, tag: string, now: number, record?: AssetFinancialRecord): InspectionEntry {
+function newEntry(opts: Common, item: Omit<Registration, 'roomId'>, type: AssetType | undefined, tag: string, now: number, record?: AssetFinancialRecord): InspectionEntry {
   const detail: ItemDetail = {
     tagNumber: tag,
     brand: item.brand?.trim() ?? '',
     model: item.model?.trim() ?? '',
     serialNumber: item.serialNumber?.trim() ?? '',
-    photoIds: [],
-    representativePhotoIds: [],
+    photoIds: item.quantity === 1 ? (item.photoIds ?? []) : [],
+    representativePhotoIds: item.quantity === 1 ? [] : (item.photoIds ?? []),
     condition: item.condition,
   }
   return {
     id: uid('en_'),
     exerciseId: opts.exerciseId,
     roomId: '',
-    assetTypeId: type.id,
+    assetTypeId: type?.id ?? null,
     quantity: 1,
     serialNumbers: [detail.serialNumber],
     model: detail.model,
@@ -539,7 +547,7 @@ function newEntry(opts: Common, item: Omit<Registration, 'roomId'>, type: AssetT
     tagNumbers: [tag],
     acceptedTagNumbers: [],
     condition: item.condition,
-    photoIds: [],
+    photoIds: item.photoIds ?? [],
     itemDetails: [detail],
     remarks: opts.note?.trim() ?? '',
     material: '',
@@ -548,10 +556,12 @@ function newEntry(opts: Common, item: Omit<Registration, 'roomId'>, type: AssetT
     additionalFeatures: '',
     description: '',
     specificPosition: '',
+    ...item.details,
     financialRecords: record ? [record] : [],
     inspectorId: opts.actorId,
     inspectedAt: now,
-    isUnlistedItem: false,
+    isUnlistedItem: !type,
+    unlistedItemName: type ? undefined : item.name!.trim(),
     notPresent: false,
     editHistory: [],
     updatedAt: now,
@@ -595,7 +605,7 @@ async function logRegistration(opts: Common, entry: InspectionEntry, tags: strin
   )
 }
 
-const registerTables = () => [...tables(), db.floors, db.blocks, db.organizations]
+export const registerTables = () => [...tables(), db.floors, db.blocks, db.organizations]
 
 /** Registers new assets in a room, each with a tag of its own. */
 export async function registerAssets(opts: Common & Registration): Promise<{ entryId: string; tags: string[] }> {
@@ -604,7 +614,8 @@ export async function registerAssets(opts: Common & Registration): Promise<{ ent
   const custodian = opts.custodian ? cleanCustodian(opts.custodian) : undefined
   return db.transaction('rw', registerTables(), async () => {
     const [type, room] = await Promise.all([db.assetTypes.get(opts.assetTypeId), db.rooms.get(opts.roomId)])
-    if (!type || isBuildingType(type)) throw new AssetEventError('asset-not-found')
+    const name = opts.name?.trim()
+    if (type ? isBuildingType(type) : opts.assetTypeId || !name) throw new AssetEventError('asset-not-found')
     const floor = room ? await db.floors.get(room.floorId) : undefined
     if (!room || room.deleted || !floor || room.exerciseId !== opts.exerciseId) throw new AssetEventError('room-not-found')
     const blockId = room.blockId ?? floor.blockId
@@ -612,13 +623,13 @@ export async function registerAssets(opts: Common & Registration): Promise<{ ent
     const now = Date.now()
     const tags = await allocateTagNumbers({
       roomId: room.id,
-      assetCode: type.code,
+      assetCode: type?.code ?? deriveCode(name!),
       floorCode: floor.code,
       roomCode: room.code,
       blockCode: block?.code,
       quantity: opts.quantity,
     })
-    const record = await costRecord(opts, type, opts.cost, now)
+    const record = type && (await costRecord(opts, type, opts.cost, now))
     const units = tags.map((tag) => newEntry(opts, opts, type, tag, now, record?.(tag)))
     const card = await putIn(units, room, opts.actorId, now, false)
     await logRegistration(opts, card, tags, custodian, now)

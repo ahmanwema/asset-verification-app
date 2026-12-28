@@ -1,13 +1,15 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { PhotoThumb, PhotoViewer } from '../components/AssetPhotos'
+import StickerFind from '../components/StickerFind'
 import StickerPrint from '../components/StickerPrint'
 import { Button, Card, EmptyState } from '../components/ui'
+import { setMeta } from '../db/db'
 import { useT } from '../i18n'
 import type { PlacedPhoto } from '../lib/depreciation'
 import { roomListHtml } from '../lib/sticker-list'
-import { collectStickers, setStickersAttached, type StickerLabel } from '../lib/stickers'
+import { STICKER_ROOM, collectStickers, setStickersAttached, type StickerLabel } from '../lib/stickers'
 import { useSession } from '../state/session'
 
 /** What to stick where in one room: each asset with its photo and its number. */
@@ -19,6 +21,10 @@ export default function StickerRoomPage() {
     async () => (exercise ? (await collectStickers(exercise.id)).filter((label) => label.roomId === roomId) : undefined),
     [exercise?.id, roomId],
   )
+  // Whoever sticks numbers on here meets the items without one here as well.
+  useEffect(() => {
+    if (roomId) void setMeta(STICKER_ROOM, roomId)
+  }, [roomId])
   const groups = useMemo(() => {
     const byEntry = new Map<string, StickerLabel[]>()
     for (const label of labels ?? []) byEntry.set(label.entryId, [...(byEntry.get(label.entryId) ?? []), label])
@@ -34,6 +40,7 @@ export default function StickerRoomPage() {
 
   const [{ room, block, floor }] = labels
   const done = labels.filter((label) => label.sticker?.attachedAt).length
+  const prefix = labels.find((label) => label.sticker)?.sticker!.code.slice(0, -6)
 
   function printList() {
     const win = window.open('', '_blank')
@@ -62,6 +69,7 @@ export default function StickerRoomPage() {
         </div>
       </div>
       <p className="text-sm text-slate-600">{t('stickers.roomHint')}</p>
+      {canEdit && exercise && prefix && <StickerFind exerciseId={exercise.id} prefix={prefix} scanLabel={t('spares.scan')} />}
       {groups.map((group) => (
         <StickerGroup
           key={group[0].entryId}

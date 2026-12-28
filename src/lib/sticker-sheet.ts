@@ -45,23 +45,33 @@ export type SheetCell =
   | { kind: 'room'; title: string; place: string; range: string }
 
 /** One cell per sticker, with a marker before each room. */
-export function sheetCells(labels: StickerLabel[], opts: { nameRooms: boolean }): SheetCell[] {
+export function sheetCells(
+  labels: StickerLabel[],
+  opts: { nameRooms: boolean; spares?: { title: string; codes: string[] } },
+): SheetCell[] {
   const cells: SheetCell[] = []
   const rooms = new Map<string, StickerLabel[]>()
   for (const label of labels) {
     if (!label.sticker) continue
     rooms.set(label.roomId, [...(rooms.get(label.roomId) ?? []), label])
   }
-  for (const group of rooms.values()) {
-    const codes = group.map((label) => label.sticker!.code).sort()
+  const section = (codes: string[], title: string, place: string) => {
     cells.push({
       kind: 'room',
-      title: opts.nameRooms ? group[0].room : '',
-      place: opts.nameRooms ? [group[0].block, group[0].floor].filter(Boolean).join(', ') : '',
+      title,
+      place,
       range: `${codes.length}: ${codes[0]}${codes.length > 1 ? ` - ${codes[codes.length - 1].slice(-6)}` : ''}`,
     })
     for (const code of codes) cells.push({ kind: 'sticker', code })
   }
+  for (const group of rooms.values()) {
+    section(
+      group.map((label) => label.sticker!.code).sort(),
+      opts.nameRooms ? group[0].room : '',
+      opts.nameRooms ? [group[0].block, group[0].floor].filter(Boolean).join(', ') : '',
+    )
+  }
+  if (opts.spares?.codes.length) section(opts.spares.codes, opts.spares.title, '')
   return cells
 }
 

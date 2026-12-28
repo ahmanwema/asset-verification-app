@@ -232,6 +232,11 @@ or scanning a number opens the asset. Numbers live in their own table, `stickers
 ([`src/lib/stickers.ts`](src/lib/stickers.ts)); they follow an asset that moves or is retagged and
 are never used twice.
 
+**Spare stickers** are numbers printed without an asset, after the rooms on the sheet, for
+items found without a sticker. Scanning one asks what it is stuck on: a new item, which is
+registered there and then (several of a kind can be scanned in a row), or an asset already in
+the register, whose old number then stops working. An administrator adds them on the same page.
+
 Moving an asset here does not reopen a signed-off room: the sign-off states what was
 there that day. **Move items** in a room is still the way to correct a card recorded
 in the wrong room, and is written into the history as a correction.

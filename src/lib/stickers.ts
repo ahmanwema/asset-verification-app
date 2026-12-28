@@ -1,7 +1,8 @@
 import { db } from '../db/db'
-import type { Sticker } from '../types'
-import { activeDisposals } from './asset-events'
+import type { Photo, Sticker } from '../types'
+import { activeDisposals, registerAssets, registerTables, type NewAsset } from './asset-events'
 import { collectLabels, type LabelData } from './labels'
+import { retireStickers } from './sticker-tags'
 
 /*
  * The number stuck on an asset. Unlike the tag it says nothing about what the
@@ -49,8 +50,11 @@ export async function stickerPrefix(orgId: string): Promise<string> {
 
 export async function stickersByTag(exerciseId: string): Promise<Map<string, Sticker>> {
   const rows = await db.stickers.where('exerciseId').equals(exerciseId).toArray()
-  return new Map(rows.filter((row) => !row.retired).map((row) => [row.tagNumber, row]))
+  return new Map(rows.filter((row) => !row.retired && row.tagNumber).map((row) => [row.tagNumber, row]))
 }
+
+/** Where the room someone is sticking numbers on in is remembered on this device. */
+export const STICKER_ROOM = 'stickerRoom'
 
 export interface StickerLabel extends LabelData {
   sticker?: Sticker
@@ -66,9 +70,27 @@ export async function collectStickers(exerciseId: string): Promise<StickerLabel[
 }
 
 export class StickerError extends Error {
-  constructor(readonly code: 'prefix' | 'full') {
+  constructor(readonly code: 'prefix' | 'full' | 'used') {
     super(code)
   }
+}
+
+/** Adds numbers after the last one given out, one record for each tag; an empty tag makes a spare. */
+async function giveOut(exerciseId: string, orgId: string, wantedPrefix: string, tags: string[]): Promise<void> {
+  const prefix = (await stickerPrefix(orgId)) || wantedPrefix.trim().toUpperCase()
+  if (!PREFIX_PATTERN.test(prefix)) throw new StickerError('prefix')
+  const taken = await db.stickers.where('id').startsWith(`sk_${orgId}_`).toArray()
+  const first = taken.reduce((max, row) => Math.max(max, Number(row.code.slice(-6, -1)) + 1), FIRST_SERIAL)
+  if (first + tags.length - 1 > LAST_SERIAL) throw new StickerError('full')
+  const updatedAt = Date.now()
+  await db.stickers.bulkAdd(
+    tags.map((tagNumber, index): Sticker => {
+      const code = formatSticker(prefix, first + index)
+      return {
+        id: `sk_${orgId}_${code}`, exerciseId, code, tagNumber, ...(tagNumber ? {} : { spare: true }), updatedAt, syncStatus: 'pending',
+      }
+    }),
+  )
 }
 
 /**
@@ -82,21 +104,69 @@ export class StickerError extends Error {
 export async function assignStickers(exerciseId: string, orgId: string, wantedPrefix: string): Promise<number> {
   const labels = await collectStickers(exerciseId)
   return db.transaction('rw', db.stickers, async () => {
-    const prefix = (await stickerPrefix(orgId)) || wantedPrefix.trim().toUpperCase()
-    if (!PREFIX_PATTERN.test(prefix)) throw new StickerError('prefix')
-    const taken = await db.stickers.where('id').startsWith(`sk_${orgId}_`).toArray()
-    let serial = taken.reduce((max, row) => Math.max(max, Number(row.code.slice(-6, -1)) + 1), FIRST_SERIAL)
     const missing = labels.filter((label) => !label.sticker)
-    if (serial + missing.length - 1 > LAST_SERIAL) throw new StickerError('full')
-    const updatedAt = Date.now()
-    await db.stickers.bulkAdd(
-      missing.map((label): Sticker => {
-        const code = formatSticker(prefix, serial)
-        serial += 1
-        return { id: `sk_${orgId}_${code}`, exerciseId, code, tagNumber: label.tag, updatedAt, syncStatus: 'pending' }
-      }),
-    )
+    await giveOut(exerciseId, orgId, wantedPrefix, missing.map((label) => label.tag))
     return missing.length
+  })
+}
+
+/** Numbers printed without an asset, for what turns up without a sticker. */
+export async function addSpareStickers(exerciseId: string, orgId: string, count: number): Promise<void> {
+  await db.transaction('rw', db.stickers, () => giveOut(exerciseId, orgId, '', Array<string>(count).fill('')))
+}
+
+export async function spareStickers(exerciseId: string): Promise<{ free: Sticker[]; used: number }> {
+  const spares = await db.stickers.where('exerciseId').equals(exerciseId).filter((row) => Boolean(row.spare)).toArray()
+  const free = spares.filter((row) => !row.retired && !row.tagNumber).sort((a, b) => a.code.localeCompare(b.code))
+  return { free, used: spares.length - free.length }
+}
+
+/** The spare with this number, while it has no asset. */
+export async function freeSpare(exerciseId: string, code: string): Promise<Sticker | undefined> {
+  return db.stickers
+    .where('code').equals(code)
+    .filter((row) => row.exerciseId === exerciseId && Boolean(row.spare) && !row.retired && !row.tagNumber)
+    .first()
+}
+
+/**
+ * Gives spares to assets of the register, one each and in order. They are
+ * already stuck on: that is how someone comes to scan one. A number the asset
+ * had before is withdrawn, its sticker being lost or spoiled.
+ */
+export async function linkSpares(exerciseId: string, codes: string[], tags: string[], actorId: string): Promise<void> {
+  await db.transaction('rw', db.stickers, async () => {
+    const spares = await Promise.all(codes.map((code) => freeSpare(exerciseId, code)))
+    if (spares.length !== tags.length || new Set(codes).size !== codes.length || spares.some((row) => !row)) throw new StickerError('used')
+    await retireStickers(exerciseId, tags, true)
+    const updatedAt = Date.now()
+    await db.stickers.bulkPut(
+      spares.map((row, index) => ({
+        ...row!, tagNumber: tags[index], attachedAt: updatedAt, attachedBy: actorId, updatedAt, syncStatus: 'pending' as const,
+      })),
+    )
+  })
+}
+
+/** Frees a spare put on the wrong asset, for its right one. */
+export async function releaseSpare(exerciseId: string, tag: string): Promise<void> {
+  await db.transaction('rw', db.stickers, () => retireStickers(exerciseId, [tag]))
+}
+
+/** Registers what was found, one item for each spare stuck on it. All of it is saved, or none. */
+export async function registerWithSpares(
+  item: Omit<NewAsset, 'quantity' | 'photoIds'>,
+  codes: string[],
+  photos: Array<Pick<Photo, 'id' | 'data' | 'contentType' | 'width' | 'height'>>,
+): Promise<{ entryId: string; tags: string[] }> {
+  return db.transaction('rw', [...registerTables(), db.photos, db.stickers], async () => {
+    const saved = await registerAssets({ ...item, quantity: codes.length, photoIds: photos.map((photo) => photo.id) })
+    const createdAt = Date.now()
+    await db.photos.bulkAdd(
+      photos.map((photo) => ({ ...photo, entryId: saved.entryId, exerciseId: item.exerciseId, createdAt, syncStatus: 'pending' as const })),
+    )
+    await linkSpares(item.exerciseId, codes, saved.tags, item.actorId)
+    return saved
   })
 }
 
@@ -117,10 +187,11 @@ export async function setStickersAttached(ids: string[], attached: boolean, acto
   })
 }
 
-/** The page of the asset a number belongs to; null when no asset carries it. */
+/** The page of the asset a number belongs to, or where a spare is given one; null for a number not in use. */
 export async function stickerPath(exerciseId: string, code: string): Promise<string | null> {
   const row = await db.stickers.where('code').equals(code).filter((item) => item.exerciseId === exerciseId && !item.retired).first()
   if (!row) return null
+  if (!row.tagNumber) return `/stickers/spare/${code}`
   const entries = await db.entries.where('exerciseId').equals(exerciseId).toArray()
   let entryId = entries.find((entry) => !entry.deleted && entry.tagNumbers.includes(row.tagNumber))?.id
   if (!entryId) {

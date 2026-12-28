@@ -5,7 +5,10 @@ import { resetDb, seedFixture, type Fixture } from '../test/fixtures'
 import { disposeAssets, moveAssets } from './asset-events'
 import { deleteEntry, retagRoomEntries, saveEntry } from './entries'
 import { drawSheets, sheetCells, sheetGrid, stickerPdf } from './sticker-sheet'
-import { assignStickers, collectStickers, formatSticker, readSticker, setStickersAttached, stickerPath, stickersByTag } from './stickers'
+import {
+  addSpareStickers, assignStickers, collectStickers, formatSticker, linkSpares, readSticker, registerWithSpares, releaseSpare,
+  setStickersAttached, spareStickers, stickerPath, stickersByTag,
+} from './stickers'
 import type { AssetType, Room } from '../types'
 
 let fx: Fixture
@@ -107,6 +110,87 @@ describe('sticker numbers', () => {
   })
 })
 
+describe('spare stickers', () => {
+  const free = async () => (await spareStickers(fx.exercise.id)).free.map((row) => row.code)
+  const found = () => ({
+    exerciseId: fx.exercise.id, actorId: fx.inspector.id, date: '2026-01-05', roomId: fx.room.id, condition: 'G' as const,
+  })
+  const photo = { id: 'ph_1', data: new ArrayBuffer(4), contentType: 'image/jpeg', width: 1, height: 1 }
+
+  beforeEach(async () => {
+    await add(fx.chair, 2)
+    await assign()
+    await addSpareStickers(fx.exercise.id, fx.org.id, 4)
+  })
+
+  it('follow the numbers already given and belong to nothing', async () => {
+    expect((await free()).map((code) => code.slice(0, -1))).toEqual(['SNPS10003', 'SNPS10004', 'SNPS10005', 'SNPS10006'])
+    expect(await stickerPath(fx.exercise.id, (await free())[0])).toBe(`/stickers/spare/${(await free())[0]}`)
+    expect((await stickersByTag(fx.exercise.id)).size).toBe(2)
+    // The next asset is numbered after them, not with one of them.
+    await add(fx.table, 1)
+    expect(await assign()).toBe(1)
+    expect(await free()).toHaveLength(4)
+  })
+
+  it('register what was found, on the card of its kind, one sticker for each', async () => {
+    const [a, b, c] = await free()
+    const saved = await registerWithSpares({ ...found(), assetTypeId: fx.chair.id, brand: 'Kenpoly' }, [b, a], [photo])
+    expect(saved.tags).toHaveLength(2)
+    expect(await codeOf(saved.tags[0])).toBe(b)
+    expect(await codeOf(saved.tags[1])).toBe(a)
+    const card = (await db.entries.get(saved.entryId))!
+    expect(card.quantity).toBe(4)
+    for (const tag of card.tagNumbers) {
+      const detail = card.itemDetails!.find((item) => item.tagNumber === tag)!
+      const isNew = saved.tags.includes(tag)
+      expect([detail.brand, detail.representativePhotoIds]).toEqual(isNew ? ['Kenpoly', ['ph_1']] : ['', []])
+    }
+    expect(await db.photos.get('ph_1')).toMatchObject({ entryId: saved.entryId, syncStatus: 'pending' })
+    expect((await stickersByTag(fx.exercise.id)).get(saved.tags[0])).toMatchObject({ attachedBy: fx.inspector.id, syncStatus: 'pending' })
+    expect(await stickerPath(fx.exercise.id, a)).toBe(`/asset/${saved.entryId}?tag=${saved.tags[1]}`)
+
+    const named = await registerWithSpares({ ...found(), assetTypeId: '', name: 'Fish tank' }, [c], [])
+    expect(await db.entries.get(named.entryId)).toMatchObject({ isUnlistedItem: true, unlistedItemName: 'Fish tank', assetTypeId: null, quantity: 1 })
+    expect(await spareStickers(fx.exercise.id)).toMatchObject({ used: 3, free: [{}] })
+  })
+
+  it('save nothing at all when a sticker was used meanwhile', async () => {
+    const [a, b] = await free()
+    const chairs = (await collectStickers(fx.exercise.id)).map((label) => label.tag)
+    await linkSpares(fx.exercise.id, [a], [chairs[0]], fx.inspector.id)
+    const before = [await db.entries.toArray(), await db.assetEvents.count()]
+    await expect(registerWithSpares({ ...found(), assetTypeId: fx.table.id }, [b, a], [photo])).rejects.toMatchObject({ code: 'used' })
+    await expect(linkSpares(fx.exercise.id, [b, b], chairs, fx.inspector.id)).rejects.toMatchObject({ code: 'used' })
+    expect([await db.entries.toArray(), await db.assetEvents.count()]).toEqual(before)
+    expect(await db.photos.count()).toBe(0)
+    expect(await free()).toContain(b)
+  })
+
+  it('replace a lost sticker for good, but come free again after a mistake', async () => {
+    const [a, b] = await free()
+    const [first] = await collectStickers(fx.exercise.id)
+    await linkSpares(fx.exercise.id, [a], [first.tag], fx.inspector.id)
+    expect(await codeOf(first.tag)).toBe(a)
+    expect(await stickerPath(fx.exercise.id, first.sticker!.code)).toBeNull()
+
+    // Put on the wrong asset: the sticker is still there to be scanned.
+    await releaseSpare(fx.exercise.id, first.tag)
+    expect(await codeOf(first.tag)).toBeUndefined()
+    expect(await free()).toContain(a)
+
+    // Spoiled in its turn: that number is over.
+    await linkSpares(fx.exercise.id, [a], [first.tag], fx.inspector.id)
+    await linkSpares(fx.exercise.id, [b], [first.tag], fx.inspector.id)
+    expect(await stickerPath(fx.exercise.id, a)).toBeNull()
+
+    const saved = await registerWithSpares({ ...found(), assetTypeId: fx.table.id }, [(await free())[0]], [])
+    const [code] = [(await codeOf(saved.tags[0]))!]
+    await deleteEntry(saved.entryId)
+    expect(await free()).toContain(code)
+  })
+})
+
 describe('the print file', () => {
   it('fits as many stickers on a sheet as promised to the printer', () => {
     expect(sheetGrid('metre', '30x15')).toEqual({ columns: 30, rows: 57, perSheet: 1710 })
@@ -123,6 +207,12 @@ describe('the print file', () => {
     expect(cells.map((cell) => (cell.kind === 'room' ? cell.title : '#'))).toEqual(['P3', '#', '#', 'P4', '#'])
     const [page] = await drawSheets(sheetCells(labels, { nameRooms: false }), 'a4', '30x15')
     expect(page).not.toMatch(/P3|P4|Floor/)
+    const withSpares = sheetCells(labels, { nameRooms: false, spares: { title: 'Spare', codes: ['SNPS100990', 'SNPS100991'] } })
+    expect(withSpares.slice(-3)).toEqual([
+      { kind: 'room', title: 'Spare', place: '', range: '2: SNPS100990 - 100991' },
+      { kind: 'sticker', code: 'SNPS100990' },
+      { kind: 'sticker', code: 'SNPS100991' },
+    ])
   })
 
   it('writes long room and floor names on a marker in full', async () => {

@@ -1,41 +1,44 @@
-import { useMemo, useState, type FormEvent } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { useMemo, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
+import SpareStickers from '../components/SpareStickers'
+import StickerFind from '../components/StickerFind'
 import StickerPrint from '../components/StickerPrint'
-import StickerScanner from '../components/StickerScanner'
 import { Button, Card, Field, ProgressBar, SectionTitle, TextInput, Toast } from '../components/ui'
 import { useT } from '../i18n'
 import {
   PREFIX_PATTERN,
   StickerError,
+  addSpareStickers,
   assignStickers,
   collectStickers,
-  readSticker,
-  stickerPath,
+  spareStickers,
   stickerPrefix,
   type StickerLabel,
 } from '../lib/stickers'
+import { sheetCells, sheetGrid } from '../lib/sticker-sheet'
 import { syncNow } from '../lib/sync'
 import { useSession } from '../state/session'
 
 /** The short numbers stuck on assets: given out, printed, stuck on and looked up. */
 export default function StickersPage() {
   const t = useT()
-  const navigate = useNavigate()
   const { exercise, isAdmin, canEdit } = useSession()
-  const [wanted, setWanted] = useState('')
-  const [findError, setFindError] = useState('')
-  const [scanning, setScanning] = useState(false)
   const [letters, setLetters] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [spareError, setSpareError] = useState('')
   const [toast, setToast] = useState<string | null>(null)
   const [roomQuery, setRoomQuery] = useState('')
 
   const data = useLiveQuery(async () => {
     if (!exercise) return undefined
-    const [labels, prefix] = await Promise.all([collectStickers(exercise.id), stickerPrefix(exercise.orgId)])
-    return { labels, prefix }
+    const [labels, prefix, spares] = await Promise.all([
+      collectStickers(exercise.id),
+      stickerPrefix(exercise.orgId),
+      spareStickers(exercise.id),
+    ])
+    return { labels, prefix, spares }
   }, [exercise?.id])
 
   const rooms = useMemo(() => {
@@ -45,25 +48,33 @@ export default function StickersPage() {
   }, [data])
 
   if (!exercise || !data) return <p className="py-10 text-center text-sm text-slate-500">{t('common.loading')}</p>
-  const { labels, prefix } = data
+  const { labels, prefix, spares } = data
   const missing = labels.filter((label) => !label.sticker).length
   const attached = labels.filter((label) => label.sticker?.attachedAt).length
+  // One place goes to the marker in front of the spares.
+  const { perSheet } = sheetGrid('metre', '30x15')
+  const emptyPlaces = (perSheet - (sheetCells(labels, { nameRooms: true }).length % perSheet)) % perSheet - 1
   const needle = roomQuery.trim().toLowerCase()
   const shown = rooms.filter(([first]) => `${first.block} ${first.floor} ${first.room}`.toLowerCase().includes(needle))
 
-  /** Opens the asset, or says why not. */
-  async function find(input: string): Promise<string | null> {
-    const read = readSticker(input, prefix)
-    if ('error' in read) return t(read.error === 'digit' ? 'stickers.badDigit' : 'stickers.badFormat')
-    const path = await stickerPath(exercise!.id, read.code)
-    if (!path) return t('stickers.unknown', { code: read.code })
-    navigate(path)
-    return null
-  }
-
-  async function submit(event: FormEvent) {
-    event.preventDefault()
-    setFindError((await find(wanted)) ?? '')
+  /** Gives numbers out once this device knows every number already given. */
+  async function giveNumbers(give: () => Promise<number>, complain: (message: string) => void) {
+    setBusy(true)
+    complain('')
+    try {
+      if (!(await syncNow()).ok) {
+        complain(t('stickers.needSync'))
+        return
+      }
+      setToast(t('stickers.assigned', { n: await give() }))
+      setTimeout(() => setToast(null), 2500)
+      void syncNow()
+    } catch (reason) {
+      if (!(reason instanceof StickerError)) throw reason
+      complain(t(reason.code === 'full' ? 'stickers.full' : 'stickers.prefixHint'))
+    } finally {
+      setBusy(false)
+    }
   }
 
   async function assign() {
@@ -73,23 +84,15 @@ export default function StickersPage() {
       return
     }
     if (!window.confirm(t('stickers.assignConfirm', { n: missing, prefix: chosen }))) return
-    setBusy(true)
-    setError('')
-    try {
-      if (!(await syncNow()).ok) {
-        setError(t('stickers.needSync'))
-        return
-      }
-      const count = await assignStickers(exercise!.id, exercise!.orgId, chosen)
-      setToast(t('stickers.assigned', { n: count }))
-      setTimeout(() => setToast(null), 2500)
-      void syncNow()
-    } catch (reason) {
-      if (!(reason instanceof StickerError)) throw reason
-      setError(t(reason.code === 'full' ? 'stickers.full' : 'stickers.prefixHint'))
-    } finally {
-      setBusy(false)
-    }
+    await giveNumbers(() => assignStickers(exercise!.id, exercise!.orgId, chosen), setError)
+  }
+
+  async function addSpares(count: number) {
+    if (!window.confirm(t('spares.confirm', { n: count }))) return
+    await giveNumbers(async () => {
+      await addSpareStickers(exercise!.id, exercise!.orgId, count)
+      return count
+    }, setSpareError)
   }
 
   return (
@@ -102,34 +105,7 @@ export default function StickersPage() {
         </div>
       </div>
 
-      {prefix && (
-        <Card className="p-4">
-          <form onSubmit={(event) => void submit(event)} className="space-y-3">
-            <Field label={t('stickers.find')} error={findError}>
-              <TextInput
-                value={wanted}
-                inputMode="numeric"
-                autoComplete="off"
-                placeholder={`${prefix}123456`}
-                onChange={(e) => {
-                  setWanted(e.target.value)
-                  setFindError('')
-                }}
-              />
-            </Field>
-            <div className="grid grid-cols-2 gap-2">
-              <Button type="submit">{t('stickers.show')}</Button>
-              <Button type="button" variant="secondary" onClick={() => setScanning(true)}>{t('stickers.scan')}</Button>
-            </div>
-          </form>
-        </Card>
-      )}
-      {scanning && (
-        <StickerScanner
-          onClose={() => setScanning(false)}
-          onRead={async (text) => ('error' in readSticker(text, prefix) ? t('stickers.notOurs', { text: text.slice(0, 40) }) : find(text))}
-        />
-      )}
+      {prefix && <StickerFind exerciseId={exercise.id} prefix={prefix} />}
 
       {missing > 0 && (
         <Card className="space-y-3 border-amber-300 p-4">
@@ -155,7 +131,15 @@ export default function StickersPage() {
 
       {prefix && (
         <>
-          <StickerPrint labels={labels} name={`${prefix}-stickers`} defaultSheet="metre" />
+          <StickerPrint labels={labels} name={`${prefix}-stickers`} defaultSheet="metre" spares={spares.free} />
+          <SpareStickers
+            free={spares.free.length}
+            used={spares.used}
+            room={spares.free.length + spares.used === 0 ? emptyPlaces : 0}
+            busy={busy}
+            error={spareError}
+            onAdd={isAdmin && canEdit ? (count) => void addSpares(count) : undefined}
+          />
           <div>
             <SectionTitle action={<span className="text-xs font-semibold text-slate-500">{t('stickers.attached', { n: attached, total: labels.length })}</span>}>
               {t('common.rooms')}

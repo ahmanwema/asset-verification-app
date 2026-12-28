@@ -332,8 +332,10 @@ export interface Sticker {
   id: string
   exerciseId: string
   code: string
-  /** The asset it belongs to, by its tag in the register. */
+  /** The asset it belongs to, by its tag in the register; empty on a spare not used yet. */
   tagNumber: string
+  /** Printed without an asset, to be given one where an item is found without a sticker. */
+  spare?: boolean
   /** When it was stuck on; absent while it still has to be. */
   attachedAt?: number
   attachedBy?: string
