@@ -369,6 +369,13 @@ function splitPush(outbox: Array<{ table: SyncTable; row: AnyRecord }>): PushRou
   return rounds.length > 0 ? rounds : [{ changes: {}, count: 0 }]
 }
 
+/** Whether two records hold the same; a different order inside a field only costs a write. */
+function sameRecord(a: object, b: object): boolean {
+  const left = Object.entries(a).filter(([, value]) => value !== undefined)
+  const right = new Map(Object.entries(b).filter(([, value]) => value !== undefined))
+  return left.length === right.size && left.every(([key, value]) => right.has(key) && JSON.stringify(value) === JSON.stringify(right.get(key)))
+}
+
 /**
  * Files one round's answer: accepted pushes become synced, conflicts are kept
  * for the inspector to resolve, and every id the server ruled on is recorded
@@ -394,12 +401,17 @@ async function applyPushResult(
 
   // Mark accepted pushes as synced.
   for (const t of SYNC_TABLES) {
-    for (const id of body.accepted?.[t] ?? []) {
-      remember_(t, id)
-      if (conflictIds.get(t)?.has(id)) continue
-      const local = await tableFor(t).get(id)
-      if (local) await tableFor(t).put({ ...local, syncStatus: 'synced' })
-    }
+    const ids = body.accepted?.[t] ?? []
+    if (!ids.length) continue
+    // In one transaction, so that open screens recompute once and not per record.
+    await db.transaction('rw', [t], async () => {
+      for (const id of ids) {
+        remember_(t, id)
+        if (conflictIds.get(t)?.has(id)) continue
+        const local = await tableFor(t).get(id)
+        if (local) await tableFor(t).put({ ...local, syncStatus: 'synced' })
+      }
+    })
   }
 
   // Store conflicts on the local entry so the UI can offer mine/theirs.
@@ -524,30 +536,37 @@ export async function syncNow(): Promise<SyncResult> {
   let earliestSkipped = Number.POSITIVE_INFINITY
   for (const t of SYNC_TABLES) {
     const rows = settled.changes?.[t] ?? []
-    for (const row of rows) {
-      // An earlier batch in this same round already settled this record, as
-      // an accepted push or as a conflict. The server only omits what it was
-      // handed in the one request, so re-applying it here would undo a
-      // conflict the inspector has yet to see.
-      if (settledIds.get(t)?.has(String(row.id))) continue
-      if (activeOrgId && !(await belongsToActiveOrganization(t, row, activeOrgId))) continue
-      const local = await tableFor(t).get(row.id)
-      if (local && (local.syncStatus === 'pending' || local.syncStatus === 'conflict')) {
-        // Hold the watermark behind anything refused. The server only sends
-        // what changed since `lastSyncAt`, so advancing past a record we
-        // declined means it is never offered again and the two devices stay
-        // different for ever — with nothing on screen to say so.
-        earliestSkipped = Math.min(earliestSkipped, Number(row.updatedAt) || 0)
-        continue
+    if (!rows.length) continue
+    // One transaction per table: writing thousands of records one by one makes
+    // every open screen recompute after each, which can take many minutes.
+    await db.transaction('rw', [...new Set([t, 'exercises'])], async () => {
+      for (const row of rows) {
+        // An earlier batch in this same round already settled this record, as
+        // an accepted push or as a conflict. The server only omits what it was
+        // handed in the one request, so re-applying it here would undo a
+        // conflict the inspector has yet to see.
+        if (settledIds.get(t)?.has(String(row.id))) continue
+        if (activeOrgId && !(await belongsToActiveOrganization(t, row, activeOrgId))) continue
+        const local = await tableFor(t).get(row.id)
+        if (local && (local.syncStatus === 'pending' || local.syncStatus === 'conflict')) {
+          // Hold the watermark behind anything refused. The server only sends
+          // what changed since `lastSyncAt`, so advancing past a record we
+          // declined means it is never offered again and the two devices stay
+          // different for ever — with nothing on screen to say so.
+          earliestSkipped = Math.min(earliestSkipped, Number(row.updatedAt) || 0)
+          continue
+        }
+        if (local && Number(local.updatedAt) > Number(row.updatedAt)) continue
+        const next = {
+          ...row,
+          ...(t === 'inspectors' && activeOrgId ? { orgId: activeOrgId } : {}),
+          syncStatus: 'synced',
+        }
+        pulled += 1
+        // The full pass after each launch mostly brings what is already here.
+        if (!local || !sameRecord(local, next)) await tableFor(t).put(next)
       }
-      if (local && Number(local.updatedAt) > Number(row.updatedAt)) continue
-      await tableFor(t).put({
-        ...row,
-        ...(t === 'inspectors' && activeOrgId ? { orgId: activeOrgId } : {}),
-        syncStatus: 'synced',
-      })
-      pulled += 1
-    }
+    })
   }
 
   const photos = await uploadPendingPhotos(base, token)

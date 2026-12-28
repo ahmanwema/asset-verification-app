@@ -3,6 +3,7 @@
  * and photo upload, exercised through the same code the phone runs.
  */
 import { disposeAssets } from './asset-events'
+import { liveQuery } from 'dexie'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { spawn, type ChildProcess } from 'node:child_process'
 import fs from 'node:fs'
@@ -406,6 +407,51 @@ describe('conflicts', () => {
     await db.entries.update(entry.id, { quantity: 11, syncStatus: 'pending' })
     await syncNow()
     expect((await db.entries.get(entry.id))?.quantity).not.toBe(99)
+  })
+})
+
+describe('a full pass over what is already here', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('recomputes open screens once, and writes only what differs', async () => {
+    const now = Date.now()
+    const stickers = Array.from({ length: 200 }, (_, i) => ({
+      id: `sk_${i}`, exerciseId: fx.exercise.id, code: `SNPS${100000 + i}`, tagNumber: `T-${i}`, updatedAt: now,
+    }))
+    await setMeta(ACTIVE_ORG_KEY, fx.org.id)
+    await setMeta('syncToken', 'token')
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(JSON.stringify({ serverTime: now, accepted: {}, conflicts: [], changes: { stickers } }), {
+          status: 200, headers: { 'Content-Type': 'application/json' },
+        }),
+      ),
+    )
+    let looks = 0
+    const watching = liveQuery(() => db.stickers.count()).subscribe(() => { looks += 1 })
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 100))
+    await settle()
+    expect((await resyncEverything()).pulled).toBe(200)
+    await settle()
+    expect(await db.stickers.where('syncStatus').equals('synced').count()).toBe(200)
+    expect(looks).toBeLessThanOrEqual(3)
+
+    let written = 0
+    const count = () => { written += 1 }
+    db.stickers.hook('updating', count)
+    try {
+      await resyncEverything()
+      expect(written).toBe(0)
+      // The server's copy still wins where it differs, even at the same time.
+      stickers[7] = { ...stickers[7], tagNumber: 'T-moved' }
+      await resyncEverything()
+      expect(written).toBe(1)
+      expect((await db.stickers.get('sk_7'))?.tagNumber).toBe('T-moved')
+    } finally {
+      db.stickers.hook('updating').unsubscribe(count)
+      watching.unsubscribe()
+    }
   })
 })
 
