@@ -1,10 +1,6 @@
 import { useState } from 'react'
 import { useI18n, useT } from '../i18n'
 import { useSession } from '../state/session'
-import { useLiveQuery } from 'dexie-react-hooks'
-import { db } from '../db/db'
-import { sha256 } from '../lib/hash'
-import { SEED_PASSWORD } from '../db/seed'
 import { TenantSwitchPendingError } from '../lib/sync'
 import { Button, Field, TextInput } from '../components/ui'
 import RegisterPage from './RegisterPage'
@@ -29,14 +25,6 @@ export default function LoginPage() {
       return ''
     }
   })
-
-  // The seeded sample is recognisable by its inspectors carrying the sample
-  // password hash; a registered institution has none.
-  const hasSampleData = useLiveQuery(async () => {
-    const hash = await sha256(SEED_PASSWORD)
-    const all = await db.inspectors.toArray()
-    return all.some((i) => i.passwordHash === hash)
-  }, [])
 
   if (inviteToken) {
     return (
@@ -127,15 +115,7 @@ export default function LoginPage() {
           </div>
         </form>
 
-        {/* The sample password is only worth showing while the sample data is
-            actually there. On a registered institution it is noise at best,
-            and an invitation to try it at worst. */}
-        {hasSampleData && (
-          <p className="mt-4 text-center text-xs text-slate-500">
-            {t('login.hint')} <code className="rounded bg-slate-200 px-1 font-semibold">{SEED_PASSWORD}</code>
-          </p>
-        )}
-        <p className="mt-1 text-center text-xs text-slate-400">{t('login.offlineNote')}</p>
+        <p className="mt-4 text-center text-xs text-slate-400">{t('login.offlineNote')}</p>
 
         <div className="mt-6 text-center">
           <button

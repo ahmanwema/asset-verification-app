@@ -139,6 +139,15 @@ describe('blocks', () => {
 })
 
 describe('sign in', () => {
+  it('never shows the sample password on the sign-in page', async () => {
+    renderApp()
+    await screen.findByLabelText(/password/i)
+    // The sample accounts are on this device, which is when it used to appear.
+    expect(await db.inspectors.count()).toBeGreaterThan(0)
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(document.body.textContent).not.toContain(SEED_PASSWORD)
+  })
+
   it('refuses a wrong password and accepts the seeded one', async () => {
     renderApp()
     const email = await screen.findByLabelText(/email/i)
