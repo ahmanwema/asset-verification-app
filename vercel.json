@@ -3,6 +3,7 @@
   "framework": "vite",
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
+  "regions": ["dub1"],
   "functions": {
     "api/vision/identify.js": { "maxDuration": 60 },
     "api/classify.js": { "maxDuration": 60 },
