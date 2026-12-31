@@ -129,3 +129,41 @@ it('gives a spare sticker to a new item, and another to one of the register', as
   expect((await db.stickers.where('code').equals(c).first())?.tagNumber).toBe(chair.tagNumbers[0])
   expect((await spareStickers(exercise.id)).used).toBe(3)
 })
+
+it('adds a missing item with the next spare numbers, to be stuck on later', async () => {
+  const exercise = (await db.exercises.toArray())[0]
+  await assignStickers(exercise.id, exercise.orgId, 'SNPS')
+  await addSpareStickers(exercise.id, exercise.orgId, 3)
+  const [a, b, c] = (await spareStickers(exercise.id)).free.map((row) => row.code)
+  const [chair] = await db.entries.toArray()
+  await open(`/stickers/${chair.roomId}`)
+  fireEvent.click(await screen.findByRole('link', { name: /Add an item missing here/ }))
+  expect(await screen.findByText(a)).toBeTruthy()
+
+  fireEvent.change(screen.getByLabelText('How many of this item'), { target: { value: '9' } })
+  fireEvent.change(screen.getByLabelText('Asset type'), { target: { value: 'unlisted' } })
+  fireEvent.change(await screen.findByLabelText('Item name'), { target: { value: 'CPU desktop' } })
+  fireEvent.click(screen.getByRole('button', { name: /^Add \d+ item/ }))
+  expect(await screen.findByText('Write a number from 1 to 3')).toBeTruthy()
+  expect((await spareStickers(exercise.id)).used).toBe(0)
+
+  fireEvent.change(screen.getByLabelText('How many of this item'), { target: { value: '2' } })
+  fireEvent.click(await screen.findByRole('button', { name: 'Add 2 item(s)' }))
+  expect(await screen.findByText(`${a}, ${b}`)).toBeTruthy()
+  const added = (await db.entries.toArray()).find((entry) => entry.unlistedItemName === 'CPU desktop')!
+  expect(added.roomId).toBe(chair.roomId)
+  const rows = await db.stickers.where('code').anyOf([a, b]).toArray()
+  expect(rows.map((row) => row.tagNumber).sort()).toEqual([...added.tagNumbers].sort())
+  expect(rows.every((row) => row.attachedAt === undefined && row.syncStatus === 'pending')).toBe(true)
+  expect((await spareStickers(exercise.id)).free.map((row) => row.code)).toEqual([c])
+
+  fireEvent.click(screen.getByRole('link', { name: 'Back to the room' }))
+  expect(await screen.findByText(`On the spare sheet: ${a}, ${b}`)).toBeTruthy()
+  fireEvent.click(screen.getByRole('link', { name: 'Back' }))
+  fireEvent.click(await screen.findByRole('link', { name: /Spare stickers still to stick on \(2\)/ }))
+  fireEvent.click(await screen.findByRole('button', { name: new RegExp(a) }))
+  await waitFor(() => expect(screen.queryByRole('button', { name: new RegExp(a) })).toBeNull())
+  expect((await db.stickers.where('code').equals(a).first())?.attachedAt).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: new RegExp(b) }))
+  expect(await screen.findByText('No spare stickers are waiting to be stuck on')).toBeTruthy()
+})

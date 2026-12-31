@@ -51,6 +51,7 @@ export default function StickersPage() {
   const { labels, prefix, spares } = data
   const missing = labels.filter((label) => !label.sticker).length
   const attached = labels.filter((label) => label.sticker?.attachedAt).length
+  const sparesToStick = labels.filter((label) => label.sticker?.spare && !label.sticker.attachedAt).length
   // One place goes to the marker in front of the spares.
   const { perSheet } = sheetGrid('metre', '30x15')
   const emptyPlaces = (perSheet - (sheetCells(labels, { nameRooms: true }).length % perSheet)) % perSheet - 1
@@ -106,6 +107,12 @@ export default function StickersPage() {
       </div>
 
       {prefix && <StickerFind exerciseId={exercise.id} prefix={prefix} />}
+
+      {sparesToStick > 0 && (
+        <Link to="/stickers/waiting" className="card flex items-center justify-between gap-2 border-amber-300 p-4 text-sm font-bold text-brand-800">
+          {t('spares.toStick', { n: sparesToStick })}<span aria-hidden="true">›</span>
+        </Link>
+      )}
 
       {missing > 0 && (
         <Card className="space-y-3 border-amber-300 p-4">

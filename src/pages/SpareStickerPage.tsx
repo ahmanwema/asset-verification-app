@@ -19,9 +19,11 @@ import {
   linkSpares,
   readSticker,
   registerWithSpares,
+  spareStickers,
   stickerPath,
   type StickerLabel,
 } from '../lib/stickers'
+import { syncNow } from '../lib/sync'
 import { assetTypeForCode, identifyPhoto, type VisionError } from '../lib/vision'
 import { useSession } from '../state/session'
 import { CONDITIONS } from '../types'
@@ -55,18 +57,30 @@ export default function SpareStickerPage() {
   return <SpareSticker key={code} code={code.toUpperCase()} />
 }
 
-/** Gives a sticker printed without an asset its asset: one just found, or one the register has. */
-function SpareSticker({ code }: { code: string }) {
+/** Adds an item missing from a room. The next spare number is its own, and is stuck on later. */
+export function AddMissingItemPage() {
+  const { roomId = '' } = useParams()
+  return <SpareSticker key={roomId} code="" inRoom={roomId} />
+}
+
+/**
+ * Gives a sticker printed without an asset its asset: one just found, or one
+ * the register has. With `inRoom` no sticker is in hand yet, and the item gets
+ * the next one of the sheet.
+ */
+function SpareSticker({ code, inRoom }: { code: string; inRoom?: string }) {
   const t = useT()
   const { lang } = useI18n()
   const { exercise, inspector, canEdit } = useSession()
   const prefix = code.slice(0, -6)
+  const later = inRoom !== undefined
 
-  const [codes, setCodes] = useState([code])
+  const [scanned, setCodes] = useState([code])
+  const [count, setCount] = useState('1')
   const [scanning, setScanning] = useState(false)
   const [typed, setTyped] = useState('')
   const [typedError, setTypedError] = useState('')
-  const [roomId, setRoomId] = useState('')
+  const [roomId, setRoomId] = useState(inRoom ?? '')
   const [way, setWay] = useState<Way>('new')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -90,18 +104,23 @@ function SpareSticker({ code }: { code: string }) {
   const data = useLiveQuery(async () => {
     if (!exercise) return undefined
     const [free, path, labels, types] = await Promise.all([
-      freeSpare(exercise.id, code),
-      stickerPath(exercise.id, code),
+      later ? spareStickers(exercise.id).then((spares) => spares.free.map((row) => row.code)) : freeSpare(exercise.id, code).then((row) => (row ? [code] : [])),
+      later ? null : stickerPath(exercise.id, code),
       collectStickers(exercise.id),
       db.assetTypes.where('orgId').equals(exercise.orgId).toArray(),
     ])
     return {
-      free: Boolean(free),
+      free,
       path,
       labels,
       types: types.filter((type) => type.active && !isBuildingType(type)).sort((a, b) => a.name.localeCompare(b.name)),
     }
-  }, [exercise?.id, exercise?.orgId, code])
+  }, [exercise?.id, exercise?.orgId, code, later])
+
+  // Learns which spares other devices have used, when there is a connection.
+  useEffect(() => {
+    if (later) void syncNow()
+  }, [later])
 
   // The room last worked in, so that it is chosen once and not for every item.
   useEffect(() => {
@@ -128,7 +147,7 @@ function SpareSticker({ code }: { code: string }) {
   if (done) {
     return (
       <Card className="space-y-3 border-emerald-200 bg-emerald-50 p-4">
-        <p className="font-bold text-emerald-900" role="status">{t('spares.done', { n: done.codes.length })}</p>
+        <p className="font-bold text-emerald-900" role="status">{t(later ? 'spares.added' : 'spares.done', { n: done.codes.length })}</p>
         <p className="break-words font-mono text-sm font-bold text-emerald-900">{done.codes.join(', ')}</p>
         <div className="grid grid-cols-2 gap-2">
           <Link to={done.path} className="btn-secondary">{t('reg.open')}</Link>
@@ -137,15 +156,21 @@ function SpareSticker({ code }: { code: string }) {
       </Card>
     )
   }
-  if (!data.free) {
-    return (
+  if (data.free.length === 0) {
+    return later ? (
+      <EmptyState title={t('spares.noneFree')} action={<Link to={`/stickers/${inRoom}`} className="btn-secondary">{t('common.back')}</Link>} />
+    ) : (
       <EmptyState
         title={data.path ? t('spares.taken', { code }) : t('stickers.unknown', { code })}
         action={<Link to={data.path ?? '/stickers'} className="btn-secondary">{t(data.path ? 'reg.open' : 'common.back')}</Link>}
       />
     )
   }
-  if (!canEdit) return <ReadOnlyNotice message={t('spares.readOnly', { code })} />
+  if (!canEdit) return <ReadOnlyNotice message={t(later ? 'reg.readOnly' : 'spares.readOnly', { code })} />
+
+  const wantedCount = Number(count)
+  const countOk = Number.isInteger(wantedCount) && wantedCount >= 1 && wantedCount <= data.free.length
+  const codes = later ? data.free.slice(0, countOk ? wantedCount : 1) : scanned
 
   const typeName = (id: string) => {
     const type = data.types.find((candidate) => candidate.id === id)
@@ -228,13 +253,14 @@ function SpareSticker({ code }: { code: string }) {
     setAiMessage(t('ai.reviewBanner'))
   }
 
-  async function save(action: () => Promise<string>) {
+  async function save(action: () => Promise<{ path: string; codes: string[] }>) {
     setBusy(true)
     setError('')
     try {
-      const path = await action()
+      const saved = await action()
       await setMeta(STICKER_ROOM, roomId)
-      setDone({ path, codes })
+      setDone(saved)
+      if (later) void syncNow()
     } catch (reason) {
       setError(reason instanceof StickerError ? t('spares.usedMeanwhile') : t('ev.error.failed'))
     } finally {
@@ -244,6 +270,7 @@ function SpareSticker({ code }: { code: string }) {
 
   function register() {
     const unlisted = typeId === UNLISTED
+    if (later && !countOk) return setError(t('spares.badCount', { n: data!.free.length }))
     if (!roomId) return setError(t('ev.error.room-not-found'))
     if (!typeId) return setError(t('reg.chooseType'))
     if (unlisted && !form.name.trim()) return setError(t('entry.nameRequired'))
@@ -267,10 +294,10 @@ function SpareSticker({ code }: { code: string }) {
           serialNumber: codes.length === 1 ? form.serial : '',
           details,
         },
-        codes,
+        later ? wantedCount : codes,
         photos,
       )
-      return `/asset/${saved.entryId}?tag=${encodeURIComponent(saved.tags[0])}`
+      return { path: `/asset/${saved.entryId}?tag=${encodeURIComponent(saved.tags[0])}`, codes: saved.codes }
     })
   }
 
@@ -278,7 +305,7 @@ function SpareSticker({ code }: { code: string }) {
     const first = data!.labels.find((label) => label.tag === picked[0])!
     void save(async () => {
       await linkSpares(exerciseId, codes, picked, inspector!.id)
-      return `/asset/${first.entryId}?tag=${encodeURIComponent(first.tag)}`
+      return { path: `/asset/${first.entryId}?tag=${encodeURIComponent(first.tag)}`, codes }
     })
   }
 
@@ -291,10 +318,10 @@ function SpareSticker({ code }: { code: string }) {
   return (
     <div className="space-y-4 pb-4">
       <div className="flex items-start gap-2">
-        <Link to="/stickers" className="btn-ghost px-2" aria-label={t('common.back')}>‹</Link>
+        <Link to={later ? `/stickers/${inRoom}` : '/stickers'} className="btn-ghost px-2" aria-label={t('common.back')}>‹</Link>
         <div>
-          <h1 className="text-lg font-bold text-slate-900">{t('spares.heading')}</h1>
-          <p className="text-sm text-slate-600">{t('spares.question')}</p>
+          <h1 className="text-lg font-bold text-slate-900">{t(later ? 'spares.addItem' : 'spares.heading')}</h1>
+          <p className="text-sm text-slate-600">{t(later ? 'spares.addHint' : 'spares.question')}</p>
         </div>
       </div>
 
@@ -303,7 +330,7 @@ function SpareSticker({ code }: { code: string }) {
           {codes.map((item) => (
             <li key={item} className="flex items-center gap-1 rounded-lg border border-emerald-500 bg-emerald-50 px-2 py-1 font-mono text-sm font-bold text-emerald-900">
               {item}
-              {codes.length > 1 && (
+              {!later && codes.length > 1 && (
                 <button
                   type="button"
                   className="px-1 text-base leading-none"
@@ -319,7 +346,11 @@ function SpareSticker({ code }: { code: string }) {
             </li>
           ))}
         </ul>
-        <details>
+        {later ? (
+          <Field label={t('spares.itemCount')}>
+            <TextInput type="number" inputMode="numeric" min={1} max={data.free.length} value={count} onChange={(event) => setCount(event.target.value)} />
+          </Field>
+        ) : <details>
           <summary className="cursor-pointer text-sm font-bold text-brand-700">{t('spares.more')}</summary>
           <p className="my-2 text-sm text-slate-600">{t('spares.moreHint')}</p>
           <Button full variant="secondary" onClick={() => setScanning(true)}>{t('spares.scanMore')}</Button>
@@ -339,7 +370,7 @@ function SpareSticker({ code }: { code: string }) {
             <Button type="submit" variant="secondary">{t('common.add')}</Button>
           </form>
           {typedError && <p className="mt-1 text-xs font-semibold text-red-600" role="alert">{typedError}</p>}
-        </details>
+        </details>}
       </Card>
       {scanning && (
         <StickerScanner
@@ -360,7 +391,7 @@ function SpareSticker({ code }: { code: string }) {
           blank={t('ev.chooseRoom')}
           label={t('common.room')}
         />
-        <Segmented<Way>
+        {!later && <Segmented<Way>
           value={way}
           onChange={(next) => {
             setWay(next)
@@ -370,19 +401,21 @@ function SpareSticker({ code }: { code: string }) {
             { value: 'new', label: t('spares.new') },
             { value: 'known', label: t('spares.known') },
           ]}
-        />
+        />}
       </Card>
 
       {way === 'new' ? (
         <>
           {waiting.length > 0 && (
             <div className="space-y-2 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
-              <p className="font-bold">{t('spares.waiting')}</p>
+              <p className="font-bold">{t(later ? 'spares.waitingAdd' : 'spares.waiting')}</p>
               <p>
                 {waiting.slice(0, 8).map(({ first, count }) => `${first.description} (${count})`).join(', ')}
                 {waiting.length > 8 && ` … +${waiting.length - 8}`}
               </p>
-              <button type="button" className="font-bold text-brand-700" onClick={() => setWay('known')}>{t('spares.seeKnown')}</button>
+              {later
+                ? <Link to={`/stickers/${roomId}`} className="font-bold text-brand-700">{t('spares.seeKnown')}</Link>
+                : <button type="button" className="font-bold text-brand-700" onClick={() => setWay('known')}>{t('spares.seeKnown')}</button>}
             </div>
           )}
           <Card className="space-y-4 p-4">
@@ -445,7 +478,7 @@ function SpareSticker({ code }: { code: string }) {
               )}
             </div>
             {error && <p className="text-sm font-semibold text-red-600" role="alert">{error}</p>}
-            <Button full disabled={busy || identifying} onClick={register}>{t('spares.register', { n: codes.length })}</Button>
+            <Button full disabled={busy || identifying} onClick={register}>{t(later ? 'spares.addSave' : 'spares.register', { n: codes.length })}</Button>
           </Card>
         </>
       ) : (

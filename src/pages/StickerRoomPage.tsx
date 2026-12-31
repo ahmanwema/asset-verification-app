@@ -77,6 +77,7 @@ export default function StickerRoomPage() {
           onAttach={canEdit && inspector ? (ids, attached) => void setStickersAttached(ids, attached, inspector.id) : undefined}
         />
       ))}
+      {canEdit && prefix && <Link to={`/stickers/add/${roomId}`} className="btn-primary w-full">+ {t('spares.addItem')}</Link>}
       <Button full variant="secondary" onClick={printList}>{t('stickers.printList')}</Button>
       <details>
         <summary className="cursor-pointer py-2 text-sm font-bold text-brand-700">{t('stickers.roomPrint')}</summary>
@@ -101,6 +102,7 @@ function StickerGroup({ labels, onAttach }: { labels: StickerLabel[]; onAttach?:
   const numbered = labels.filter((label) => label.sticker)
   const allDone = numbered.length > 0 && numbered.every((label) => label.sticker!.attachedAt)
   const serials = labels.some((label) => label.serial)
+  const onSpareSheet = labels.filter((label) => label.sticker?.spare && !label.sticker.attachedAt).map((label) => label.sticker!.code)
 
   return (
     <Card className="space-y-3 p-3">
@@ -117,6 +119,9 @@ function StickerGroup({ labels, onAttach }: { labels: StickerLabel[]; onAttach?:
             {labels.length > 1 && ` … ${labels[labels.length - 1].tag}`}
           </p>
           {serials && <p className="mt-1 text-xs font-semibold text-amber-700">{t('stickers.matchSerial')}</p>}
+          {onSpareSheet.length > 0 && (
+            <p className="mt-1 text-xs font-semibold text-amber-700">{t('spares.onSpareSheet', { codes: onSpareSheet.join(', ') })}</p>
+          )}
           {photos.length > 0 && photos.length < labels.length && (
             <p className="mt-1 text-xs text-slate-600">{t('stickers.fewerPhotos', { photos: photos.length, n: labels.length })}</p>
           )}

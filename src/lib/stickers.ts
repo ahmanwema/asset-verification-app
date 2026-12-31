@@ -130,11 +130,11 @@ export async function freeSpare(exerciseId: string, code: string): Promise<Stick
 }
 
 /**
- * Gives spares to assets of the register, one each and in order. They are
- * already stuck on: that is how someone comes to scan one. A number the asset
- * had before is withdrawn, its sticker being lost or spoiled.
+ * Gives spares to assets of the register, one each and in order. A scanned one
+ * is already `stuck` on its asset; one chosen here is still on the sheet. A
+ * number the asset had before is withdrawn, its sticker being lost or spoiled.
  */
-export async function linkSpares(exerciseId: string, codes: string[], tags: string[], actorId: string): Promise<void> {
+export async function linkSpares(exerciseId: string, codes: string[], tags: string[], actorId: string, stuck = true): Promise<void> {
   await db.transaction('rw', db.stickers, async () => {
     const spares = await Promise.all(codes.map((code) => freeSpare(exerciseId, code)))
     if (spares.length !== tags.length || new Set(codes).size !== codes.length || spares.some((row) => !row)) throw new StickerError('used')
@@ -142,7 +142,11 @@ export async function linkSpares(exerciseId: string, codes: string[], tags: stri
     const updatedAt = Date.now()
     await db.stickers.bulkPut(
       spares.map((row, index) => ({
-        ...row!, tagNumber: tags[index], attachedAt: updatedAt, attachedBy: actorId, updatedAt, syncStatus: 'pending' as const,
+        ...row!,
+        tagNumber: tags[index],
+        ...(stuck ? { attachedAt: updatedAt, attachedBy: actorId } : {}),
+        updatedAt,
+        syncStatus: 'pending' as const,
       })),
     )
   })
@@ -153,20 +157,27 @@ export async function releaseSpare(exerciseId: string, tag: string): Promise<voi
   await db.transaction('rw', db.stickers, () => retireStickers(exerciseId, [tag]))
 }
 
-/** Registers what was found, one item for each spare stuck on it. All of it is saved, or none. */
+/**
+ * Registers what was found, one item for each spare stuck on it. Given a count
+ * instead, it takes the next spares of the sheet, to be stuck on later. All of
+ * it is saved, or none.
+ */
 export async function registerWithSpares(
   item: Omit<NewAsset, 'quantity' | 'photoIds'>,
-  codes: string[],
+  spares: string[] | number,
   photos: Array<Pick<Photo, 'id' | 'data' | 'contentType' | 'width' | 'height'>>,
-): Promise<{ entryId: string; tags: string[] }> {
+): Promise<{ entryId: string; tags: string[]; codes: string[] }> {
   return db.transaction('rw', [...registerTables(), db.photos, db.stickers], async () => {
+    const later = typeof spares === 'number'
+    const codes = later ? (await spareStickers(item.exerciseId)).free.slice(0, spares).map((row) => row.code) : spares
+    if (later && codes.length !== spares) throw new StickerError('full')
     const saved = await registerAssets({ ...item, quantity: codes.length, photoIds: photos.map((photo) => photo.id) })
     const createdAt = Date.now()
     await db.photos.bulkAdd(
       photos.map((photo) => ({ ...photo, entryId: saved.entryId, exerciseId: item.exerciseId, createdAt, syncStatus: 'pending' as const })),
     )
-    await linkSpares(item.exerciseId, codes, saved.tags, item.actorId)
-    return saved
+    await linkSpares(item.exerciseId, codes, saved.tags, item.actorId, !later)
+    return { ...saved, codes }
   })
 }
 
