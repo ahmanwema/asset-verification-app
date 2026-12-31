@@ -52,6 +52,7 @@ export default function StickerRoomPage() {
         number: t('stickers.number'),
         tags: t('stickers.internalTags'),
         serial: 'Serial',
+        progress: `${t('stickers.attached', { n: done, total: labels!.length })} · ${new Date().toLocaleDateString('en-GB')}`,
       }),
     )
     win.document.close()
