@@ -105,7 +105,7 @@ function StickerGroup({ labels, onAttach }: { labels: StickerLabel[]; onAttach?:
   return (
     <Card className="space-y-3 p-3">
       <div className="flex gap-3">
-        <PhotoThumb photo={photos[0]} alt={first.description} className="h-24 w-24" onOpen={() => setViewing(0)} />
+        {photos.length < 2 && <PhotoThumb photo={photos[0]} alt={first.description} className="h-24 w-24" onOpen={() => setViewing(0)} />}
         <PhotoViewer photos={photos} alt={first.description} start={viewing} onClose={() => setViewing(null)} />
         <div className="min-w-0 flex-1">
           <h2 className="font-bold text-slate-900">
@@ -117,8 +117,24 @@ function StickerGroup({ labels, onAttach }: { labels: StickerLabel[]; onAttach?:
             {labels.length > 1 && ` … ${labels[labels.length - 1].tag}`}
           </p>
           {serials && <p className="mt-1 text-xs font-semibold text-amber-700">{t('stickers.matchSerial')}</p>}
+          {photos.length > 0 && photos.length < labels.length && (
+            <p className="mt-1 text-xs text-slate-600">{t('stickers.fewerPhotos', { photos: photos.length, n: labels.length })}</p>
+          )}
         </div>
       </div>
+      {photos.length > 1 && (
+        <div role="group" aria-label={t('photos.of', { name: first.description })} className="flex gap-2 overflow-x-auto pb-1">
+          {photos.map((photo, index) => (
+            <PhotoThumb
+              key={photo.photoId}
+              photo={photo}
+              alt={`${first.description}, ${index + 1} / ${photos.length}`}
+              className="h-28 w-28"
+              onOpen={() => setViewing(index)}
+            />
+          ))}
+        </div>
+      )}
       <ul className={serials ? 'space-y-1.5' : 'grid grid-cols-2 gap-1.5 sm:grid-cols-4'}>
         {labels.map(({ tag, serial, sticker }) => {
           const attached = Boolean(sticker?.attachedAt)

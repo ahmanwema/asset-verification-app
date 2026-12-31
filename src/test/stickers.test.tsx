@@ -70,6 +70,28 @@ it('shows a room which number goes where, and finds the asset by its number', as
   expect(screen.getByText(first)).toBeTruthy()
 })
 
+it('shows every photo of an item beside its numbers', async () => {
+  const exercise = (await db.exercises.toArray())[0]
+  await assignStickers(exercise.id, exercise.orgId, 'SNPS')
+  const [chair] = await db.entries.toArray()
+  const take = async (ids: string[]) => {
+    await db.photos.bulkPut(ids.map((id) => ({
+      id, entryId: chair.id, exerciseId: exercise.id, data: new ArrayBuffer(1), contentType: 'image/jpeg', width: 1, height: 1, createdAt: 1, syncStatus: 'synced' as const,
+    })))
+    await db.entries.update(chair.id, { photoIds: ids, itemDetails: undefined })
+  }
+  await take(['ph_1'])
+  await open(`/stickers/${chair.roomId}`)
+  expect(await screen.findByText('Photos taken: 1, for 2 items')).toBeTruthy()
+  expect(screen.queryByRole('group', { name: 'Photos: Student Chair' })).toBeNull()
+
+  await take(['ph_1', 'ph_2', 'ph_3'])
+  expect(await screen.findByRole('group', { name: 'Photos: Student Chair' })).toBeTruthy()
+  expect(screen.queryByText(/Photos taken/)).toBeNull()
+  fireEvent.click(await screen.findByRole('button', { name: 'See the photos larger: Student Chair, 3 / 3' }))
+  expect(await screen.findByText('3 / 3')).toBeTruthy()
+})
+
 it('gives a spare sticker to a new item, and another to one of the register', async () => {
   const exercise = (await db.exercises.toArray())[0]
   await assignStickers(exercise.id, exercise.orgId, 'SNPS')
